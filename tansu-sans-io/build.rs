@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Display};
 use std::io::{self, BufRead as _, BufReader};
 use std::path::Path;
@@ -20,7 +20,7 @@ use std::{env, error, fs};
 
 use convert_case::{Case, Casing as _};
 use proc_macro2::TokenStream;
-use quote::{ToTokens, quote};
+use quote::{ToTokens, format_ident, quote};
 use serde_json::Value;
 use syn::{Expr, Type};
 use tansu_model::wv::Wv;
@@ -131,45 +131,45 @@ fn spelled<T: ToTokens>(tokens: &T) -> String {
     tokens.to_token_stream().to_string()
 }
 
+/// With the `diagnostics` feature, the field the generator is typing, on the
+/// build's stderr.
+fn diagnose(module: &syn::Path, field: &Field, dependencies: &[Type]) {
+    if cfg!(feature = "diagnostics") {
+        let depends: Vec<String> = dependencies.iter().map(spelled).collect();
+        eprintln!(
+            "module: {}, field: {}, dependencies: {depends:?}, primitive: {}, nullable: {:?}",
+            spelled(module),
+            field.name(),
+            field.kind().is_primitive(),
+            field.nullable(),
+        );
+    }
+}
+
 fn kind(
     parent: Option<&Field>,
     module: &syn::Path,
     f: &Field,
     dependencies: &[Type],
 ) -> TokenStream {
-    let _ = (module, dependencies);
+    diagnose(module, f, dependencies);
 
-    #[cfg(feature = "diagnostics")]
-    eprintln!(
-        "module: {}, field: {}, dependencies: {:?}, primitive: {}, nullable.is_none: {}, \
-         versions.is_mandatory: {}",
-        module.to_token_stream(),
-        f.name(),
-        dependencies
-            .iter()
-            .map(|t| t.to_token_stream().to_string())
-            .collect::<Vec<String>>(),
-        f.kind().is_primitive(),
-        f.nullable().is_none(),
-        f.versions()
-            .is_mandatory(parent.map(|parent| parent.versions()))
-    );
-
-    let t = f.kind().type_name();
-    let sequence = f.kind().is_sequence();
-    let element = if sequence {
-        quote! { Vec<#t> }
+    let kind = f.kind();
+    let named = kind.type_name();
+    let element = if kind.is_sequence() {
+        quote!(Vec<#named>)
     } else {
-        quote! { #t }
+        named.into_token_stream()
     };
-    let bare = f.tag().is_none()
-        && !sequence
+
+    let always_present = f.tag().is_none()
         && f.nullable().is_none()
+        && !kind.is_sequence()
         && f.versions().is_mandatory(parent.map(Field::versions));
-    if bare {
+    if always_present {
         element
     } else {
-        quote! { Option<#element> }
+        quote!(Option<#element>)
     }
 }
 
@@ -179,112 +179,58 @@ fn tag_kind(
     f: &Field,
     _dependencies: &[Type],
 ) -> TokenStream {
-    #[cfg(feature = "diagnostics")]
-    eprintln!(
-        "module: {}, field: {}, primitive: {}, nullable.is_none: {}",
-        module.to_token_stream(),
-        f.name(),
-        f.kind().is_primitive(),
-        f.nullable().is_none(),
-    );
+    diagnose(module, f, &[]);
 
-    let t = f.kind().type_name();
-    match (f.kind().is_sequence(), f.kind().is_primitive()) {
-        (true, _) => quote! { Vec<#module::#t> },
-        (false, true) => quote! { #t },
-        (false, false) => quote! { #module::#t },
+    let named = f.kind().type_name();
+    if f.kind().is_sequence() {
+        quote!(Vec<#module::#named>)
+    } else if f.kind().is_primitive() {
+        named.into_token_stream()
+    } else {
+        quote!(#module::#named)
     }
 }
 
 fn body_enum(messages: &[Message], include_tag: bool) -> TokenStream {
-    let variants = messages.iter().map(|message| {
-        let name = message.type_name();
-        let module = module_of(&name);
+    let names: Vec<Type> = messages.iter().map(Message::type_name).collect();
+    let modules: Vec<syn::Path> = names.iter().map(module_of).collect();
 
-        quote! {
-            #name(#module::#name)
-        }
-    });
-
-    if include_tag {
-        let from_mezzanine = {
-            let conversions = messages.iter().map(|message| {
-                let name = message.type_name();
-                let module = module_of(&name);
-
-                quote! {
-                    mezzanine::Body::#name(inner) => {
-                        Body::#name(crate::#module::#name::from(inner))
-                    }
-                }
-            });
-
-            // One match arm per API key per version, ~800 lines of it. The
-            // length is the protocol's, not anyone's to shorten, so the
-            // generator states the allow rather than #555 moving its gate.
-            quote! {
-                impl From<mezzanine::Body> for Body {
-                    #[allow(clippy::too_many_lines)]
-                    fn from(value: mezzanine::Body) -> Self {
-                        match value {
-                            #(#conversions),*
-                        }
-                    }
-                }
-            }
-        };
-
-        let throttle = throttle_time_ms(messages);
-
-        quote! {
+    let derive = quote!(#[derive(Clone, Debug, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]);
+    let (declared, source, target) = if include_tag {
+        let declared = quote! {
             #[non_exhaustive]
-            #[derive(Clone, Debug, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
+            #derive
             #[serde(from = "mezzanine::Body")]
             #[serde(into = "mezzanine::Body")]
             #[doc = "A Kafka API request or response message body."]
-            pub enum Body {
-                #(#variants),*
-            }
-
-            #throttle
-
-            #from_mezzanine
-        }
-    } else {
-        let from_tagged = {
-            let conversions = messages.iter().map(|message| {
-                let name = message.type_name();
-                let module = module_of(&name);
-
-                quote! {
-                    crate::Body::#name(inner) => {
-                        Body::#name(#module::#name::from(inner))
-                    }
-                }
-            });
-
-            // One match arm per API key per version, ~800 lines of it. The
-            // length is the protocol's, not anyone's to shorten, so the
-            // generator states the allow rather than #555 moving its gate.
-            quote! {
-                impl From<crate::Body> for Body {
-                    #[allow(clippy::too_many_lines)]
-                    fn from(value: crate::Body) -> Self {
-                        match value {
-                            #(#conversions),*
-                        }
-                    }
-                }
-            }
+            pub enum Body
         };
+        (declared, quote!(mezzanine::Body), quote!(crate::))
+    } else {
+        let declared = quote!(#derive pub(crate) enum Body);
+        (declared, quote!(crate::Body), TokenStream::new())
+    };
+    let throttle = include_tag.then(|| throttle_time_ms(messages));
 
-        quote! {
-            #[derive(Clone, Debug, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            pub(crate) enum Body {
-                #(#variants),*
+    // One match arm per API key per version, ~800 lines of it. The
+    // length is the protocol's, not anyone's to shorten, so the
+    // generator states the allow rather than #555 moving its gate.
+    quote! {
+        #declared {
+            #(#names(#modules::#names)),*
+        }
+
+        #throttle
+
+        impl From<#source> for Body {
+            #[allow(clippy::too_many_lines)]
+            fn from(value: #source) -> Self {
+                match value {
+                    #(#source::#names(inner) => {
+                        Body::#names(#target #modules::#names::from(inner))
+                    }),*
+                }
             }
-
-            #from_tagged
         }
     }
 }
@@ -350,6 +296,16 @@ fn throttle_time_ms(messages: &[Message]) -> TokenStream {
     }
 }
 
+/// The fields a struct holds on one side: every one on the tagged side; on the
+/// mezzanine only the untagged ones, its tagged ones riding in the tag buffer.
+fn held(fields: &[Field], include_tag: bool) -> impl Iterator<Item = &Field> {
+    fields
+        .iter()
+        .filter(move |field| include_tag || field.tag().is_none())
+}
+
+/// `[` and `]` in a descriptor's `about` are escaped, or rustdoc would take
+/// them for intra-doc links and `broken_intra_doc_links` would refuse them.
 fn visibility_field_kind(
     parent: Option<&Field>,
     visibility: Option<&TokenStream>,
@@ -358,81 +314,288 @@ fn visibility_field_kind(
     dependencies: &[Type],
     include_tag: bool,
 ) -> Vec<TokenStream> {
-    let mut declared = Vec::new();
-    for field in fields
-        .iter()
-        .filter(|field| include_tag || field.tag().is_none())
-    {
-        let ident = field.ident();
-        let kind = kind(parent, module, field, dependencies);
-        let declaration = quote! { #visibility #ident: #kind };
-        let Some(about) = field.about() else {
-            declared.push(declaration);
-            continue;
-        };
-        let about = about.replace('[', "\\[").replace(']', "\\]");
-        declared.push(quote! {
-            #[doc = #about]
-            #declaration
-        });
-    }
-    declared
+    held(fields, include_tag)
+        .map(|field| {
+            let doc = field.about().map(|about| {
+                let escaped = about.replace('[', "\\[").replace(']', "\\]");
+                quote!(#[doc = #escaped])
+            });
+            let ident = field.ident();
+            let typed = kind(parent, module, field, dependencies);
+            quote!(#doc #visibility #ident: #typed)
+        })
+        .collect()
 }
 
 fn root_message_struct(message: &Message, include_tag: bool) -> TokenStream {
-    let name = &message.type_name();
-    let api_key = message.api_key();
-    let fields = message.fields();
-    let common_structs = message.common_structs();
-    let message_name = message.name();
+    let name = message.type_name();
+    let module = module_of(&name);
+    let structs = message_struct(
+        &module,
+        None,
+        &name,
+        message.fields(),
+        message.common_structs(),
+        include_tag,
+    );
+    if !include_tag {
+        return quote!(pub mod #module { #structs });
+    }
 
-    let module = module_of(name);
+    let key = message.api_key();
+    let api_name = message.name();
+    quote! {
+        pub mod #module {
+            use super::*;
 
-    let tokens = message_struct(&module, None, name, fields, common_structs, include_tag);
+            #structs
 
-    if include_tag {
-        quote! {
-            pub mod #module {
-                use super::*;
-
-                #tokens
-
-                impl From<#name> for Body {
-                    fn from(value: #name) -> Body {
-                        Body::#name(value)
-                    }
+            impl From<#name> for Body {
+                fn from(value: #name) -> Body {
+                    Body::#name(value)
                 }
-
-                impl TryFrom<Body> for #name {
-                    type Error = Error;
-
-                    fn try_from(value: Body) -> Result<Self, Self::Error> {
-                        if let Body::#name(inner) = value {
-                            Ok(inner)
-                        } else {
-                            Err(Error::UnexpectedType(format!("{value:?}")))
-                        }
-                    }
-                }
-
-                impl ApiKey for #name {
-                    const KEY:i16 = #api_key;
-                }
-
-                impl ApiName for #name {
-                    const NAME: &'static str = #message_name;
-                }
-
             }
 
-            pub use #module::#name;
+            impl TryFrom<Body> for #name {
+                type Error = Error;
 
+                fn try_from(value: Body) -> Result<Self, Self::Error> {
+                    if let Body::#name(inner) = value {
+                        Ok(inner)
+                    } else {
+                        Err(Error::UnexpectedType(format!("{value:?}")))
+                    }
+                }
+            }
+
+            impl ApiKey for #name {
+                const KEY: i16 = #key;
+            }
+
+            impl ApiName for #name {
+                const NAME: &'static str = #api_name;
+            }
+        }
+
+        pub use #module::#name;
+    }
+}
+
+/// `#[derive(..)]` for a generated struct, with `Eq`, `Hash` and `Ord` unless
+/// one of its fields holds a float, which has none of them.
+fn derives(fields: &[Field]) -> TokenStream {
+    let total = (!fields.iter().any(Field::has_float)).then(|| quote!(Eq, Hash, Ord,));
+    quote! {
+        #[derive(Clone, Debug, Default, #total PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
+    }
+}
+
+/// A generated struct's declaration: `#[non_exhaustive]` and public on the
+/// tagged side; crate-private on the mezzanine, with the tag buffer after its
+/// fields.
+fn declaration(
+    parent: Option<&Field>,
+    module: &syn::Path,
+    name: &Type,
+    fields: &[Field],
+    dependencies: &[Type],
+    include_tag: bool,
+) -> TokenStream {
+    let public = quote!(pub);
+    let declared = visibility_field_kind(
+        parent,
+        Some(&public),
+        fields,
+        module,
+        dependencies,
+        include_tag,
+    );
+    let derives = derives(fields);
+    if include_tag {
+        quote! {
+            #[non_exhaustive]
+            #derives
+            pub struct #name {
+                #(#declared,)*
+            }
         }
     } else {
         quote! {
-            pub mod #module {
-                #tokens
+            #derives
+            pub(crate) struct #name {
+                #(#declared,)*
+                pub tag_buffer: Option<crate::primitive::tagged::TagBuffer>,
             }
+        }
+    }
+}
+
+/// An untagged field carried from `value` on the other side: a primitive as it
+/// is, a structure converted, element by element in a sequence and inside the
+/// option of a nullable one.
+fn carried(field: &Field) -> TokenStream {
+    let f = field.ident();
+    let kind = field.kind();
+    if kind.is_primitive() || kind.is_sequence_of_primitive() {
+        quote!(#f: value.#f)
+    } else if kind.is_sequence() {
+        quote!(#f: value.#f.map(|v| v.into_iter().map(Into::into).collect()))
+    } else if field.nullable().is_some() {
+        quote!(#f: value.#f.map(|#f| #f.into()))
+    } else {
+        quote!(#f: value.#f.into())
+    }
+}
+
+/// The conversion of a decoded tagged field, bound to its own name, into the
+/// other side's type.
+fn converted(field: &Field) -> TokenStream {
+    let f = field.ident();
+    if field.kind().is_sequence() {
+        quote!(#f.into_iter().map(Into::into).collect())
+    } else {
+        quote!(#f.into())
+    }
+}
+
+/// A tagged field read out of the mezzanine's tag buffer into a local of its
+/// own name: `None` when the buffer lacks it or it does not decode.
+fn tag_read(module: &syn::Path, parent: Option<&Field>, field: &Field) -> TokenStream {
+    let f = field.ident();
+    let tag = field.tag();
+    let decoded = tag_kind(parent, module, field, &[]);
+    if field.kind().is_primitive() {
+        return quote! {
+            let #f = value.tag_buffer.as_ref().and_then(|tag_buffer|
+                tag_buffer.decode::<#decoded>(&#tag).ok().unwrap_or(None));
+        };
+    }
+
+    let into = converted(field);
+    quote! {
+        let #f = if let Some(tag_buffer) = value.tag_buffer.as_ref() {
+            if let Ok(Some(#f)) = tag_buffer.decode::<#decoded>(&#tag) {
+                Some(#into)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+    }
+}
+
+/// A tagged field, when present, encoded onto the mezzanine's tag buffer. One
+/// that fails to encode is left off, as one that is absent is.
+fn tag_written(module: &syn::Path, parent: Option<&Field>, field: &Field) -> TokenStream {
+    let f = field.ident();
+    let tag = field.tag();
+    let encode = quote!(crate::primitive::tagged::TagField::encode);
+    if field.kind().is_primitive() {
+        return quote! {
+            if let Some(#f) = value.#f
+                && let Ok(encoded) = #encode(#tag, &#f) {
+                tag_buffer.push(encoded);
+            }
+        };
+    }
+
+    let encoded = tag_kind(parent, module, field, &[]);
+    let into = converted(field);
+    quote! {
+        if let Some(#f) = value.#f {
+            let mezzanine: #encoded = #into;
+
+            if let Ok(encoded) = #encode(#tag, &mezzanine) {
+                tag_buffer.push(encoded);
+            }
+        }
+    }
+}
+
+/// `From` the other side's struct of the same name: the tagged side out of the
+/// mezzanine, reading its tagged fields from the tag buffer; the mezzanine out
+/// of the tagged side, writing them into one.
+fn conversion(
+    module: &syn::Path,
+    parent: Option<&Field>,
+    name: &Type,
+    fields: &[Field],
+    include_tag: bool,
+) -> TokenStream {
+    let mezzanine = path_in("crate::mezzanine::", module, None);
+    let (tagged, untagged): (Vec<&Field>, Vec<&Field>) =
+        fields.iter().partition(|field| field.tag().is_some());
+
+    if include_tag {
+        let source = path_in("crate::mezzanine::", module, Some(name));
+        let reads = tagged
+            .iter()
+            .map(|field| tag_read(&mezzanine, parent, field));
+        let assignments = fields.iter().map(|field| {
+            if field.tag().is_some() {
+                field.ident().into_token_stream()
+            } else {
+                carried(field)
+            }
+        });
+        return quote! {
+            impl From<#source> for #name {
+                fn from(value: #source) -> Self {
+                    #(#reads)*
+
+                    Self {
+                        #(#assignments,)*
+                    }
+                }
+            }
+        };
+    }
+
+    let source = path_in("crate::", module, Some(name));
+    let capacity = tagged.len();
+    let writes = tagged
+        .iter()
+        .map(|field| tag_written(&mezzanine, parent, field));
+    let assignments = untagged.iter().map(|field| carried(field));
+    quote! {
+        impl From<#source> for #name {
+            fn from(value: #source) -> Self {
+                #[allow(unused_mut)]
+                let mut tag_buffer = Vec::with_capacity(#capacity);
+
+                #(#writes)*
+
+                Self {
+                    #(#assignments,)*
+                    tag_buffer: Some(tag_buffer.into()),
+                }
+            }
+        }
+    }
+}
+
+/// A consuming setter per field, tagged ones included, on the tagged side.
+fn builders(
+    parent: Option<&Field>,
+    module: &syn::Path,
+    name: &Type,
+    fields: &[Field],
+    dependencies: &[Type],
+) -> TokenStream {
+    let setters = fields.iter().map(|field| {
+        let ident = field.ident();
+        let typed = kind(parent, module, field, dependencies);
+        quote! {
+            pub fn #ident(mut self, #ident: #typed) -> Self {
+                self.#ident = #ident;
+                self
+            }
+        }
+    });
+    quote! {
+        impl #name {
+            #(#setters)*
         }
     }
 }
@@ -445,344 +608,52 @@ fn message_struct(
     common_structs: Option<&[CommonStruct]>,
     include_tag: bool,
 ) -> TokenStream {
-    let dependencies: Vec<Type> = fields
+    let common_structs = common_structs.unwrap_or_default();
+    let nesting: Vec<(&Field, &[Field])> = fields
         .iter()
-        .filter(|f| f.fields().is_some())
-        .map(|f| f.kind().type_name())
-        .chain(
-            common_structs
-                .unwrap_or(&[][..])
-                .iter()
-                .map(CommonStruct::type_name),
-        )
+        .filter_map(|field| Some((field, field.fields()?)))
+        .collect();
+    let dependencies: Vec<Type> = nesting
+        .iter()
+        .map(|(field, _)| field.kind().type_name())
+        .chain(common_structs.iter().map(CommonStruct::type_name))
         .collect();
 
-    let token_streams: Vec<TokenStream> = fields
-        .iter()
-        .filter_map(|f| {
-            f.fields().as_ref().map(|children| {
-                message_struct(
-                    module,
-                    Some(f),
-                    &f.kind().type_name(),
-                    children,
-                    None,
-                    include_tag,
-                )
-            })
-        })
-        .chain(
-            common_structs
-                .unwrap_or(&[][..])
-                .iter()
-                .map(|cs| common_struct(parent, module, &cs.type_name(), cs.fields(), include_tag)),
-        )
-        .collect();
+    let nested = nesting.iter().map(|&(field, children)| {
+        let named = field.kind().type_name();
+        message_struct(module, Some(field), &named, children, None, include_tag)
+    });
+    let shared = common_structs.iter().map(|structure| {
+        let named = structure.type_name();
+        common_struct(parent, module, &named, structure.fields(), include_tag)
+    });
 
-    let vfk = visibility_field_kind(
-        parent,
-        Some(&quote!(pub)),
-        fields,
-        module,
-        &dependencies,
-        include_tag,
-    );
+    let declaration = declaration(parent, module, name, fields, &dependencies, include_tag);
+    let conversion =
+        (!fields.is_empty()).then(|| conversion(module, parent, name, fields, include_tag));
+    if !include_tag {
+        return quote! {
+            #declaration
+            #conversion
+            #(#nested)*
+            #(#shared)*
+        };
+    }
 
     let maximum_allocation_size = maximum_allocation_size(name, fields, include_tag);
-
-    if include_tag {
-        let tags: Vec<TokenStream> = fields
-            .iter()
-            .filter(|field| field.tag().is_some())
-            .map(|field| {
-                let f = field.ident();
-                let k = tag_kind(
-                    parent,
-                    &path_in("crate::mezzanine::", module, None),
-                    field,
-                    &dependencies,
-                );
-
-                let tag = field.tag().unwrap();
-
-                if field.kind().is_primitive() {
-                    quote! {
-                        let #f = value.tag_buffer.as_ref().and_then(|tag_buffer| tag_buffer.decode::<#k>(&#tag).ok().unwrap_or(None))
-                    }
-                } else if field.kind().is_sequence() {
-                    quote! {
-                        let #f = if let Some(tag_buffer) = value.tag_buffer.as_ref() {
-                            if let Ok(Some(#f)) = tag_buffer.decode::<#k>(&#tag)
-                            {
-                                Some(#f.into_iter().map(Into::into).collect())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                } else {
-                    quote! {
-                        let #f = if let Some(tag_buffer) = value.tag_buffer.as_ref() {
-                            if let Ok(Some(#f)) =
-                                tag_buffer.decode::<#k>(&#tag)
-                            {
-                                Some(#f.into())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                }
-
-            })
-            .collect();
-
-        let assignments = fields
-            .iter()
-            .map(|field| {
-                let f = field.ident();
-
-                if field.tag().is_some() {
-                    quote! {
-                        #f
-                    }
-                } else if field.kind().is_primitive() || field.kind().is_sequence_of_primitive() {
-                    quote! {
-                        #f: value.#f
-                    }
-                } else if field.kind().is_sequence() {
-                    quote! {
-                        #f: value.#f.map(|v| v.into_iter().map(Into::into).collect())
-                    }
-                } else if field.nullable().is_some() {
-                    quote! {
-                        #f: value.#f.map(|#f|#f.into())
-                    }
-                } else {
-                    quote! {
-                        #f: value.#f.into()
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let builders = fields
-            .iter()
-            .map(|field| {
-                let ident = field.ident();
-                let kind = kind(parent, module, field, &dependencies);
-
-                quote! {
-                    pub fn #ident(mut self, #ident: #kind) -> Self {
-                        self.#ident = #ident;
-                        self
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let mezzanine_name = path_in("crate::mezzanine::", module, Some(name));
-
-        let from_mezzanine = (!fields.is_empty()).then(|| {
-            quote! {
-                impl From<#mezzanine_name> for #name {
-                    fn from(value: #mezzanine_name) -> Self {
-                        #(#tags;)*
-
-                        Self {
-                            #(#assignments,)*
-                        }
-                    }
-                }
-            }
-        });
-
-        let derived = if fields.iter().any(Field::has_float) {
-            quote! {
-                #[derive(Clone, Debug, Default, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        } else {
-            quote! {
-                #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        };
-
-        let visibility = if include_tag {
-            quote! {
-                pub
-            }
-        } else {
-            quote! {
-                pub(crate)
-            }
-        };
-
-        quote! {
-            #[non_exhaustive]
-            #derived
-            #visibility struct #name {
-                #(#vfk,)*
-            }
-
-            #from_mezzanine
-
-            #maximum_allocation_size
-
-            impl #name {
-                #(#builders)*
-            }
-
-            #(#token_streams)*
-        }
-    } else {
-        #[cfg(feature = "diagnostics")]
-        eprintln!(
-            "mezzanine, module: {}, name: {}",
-            module.to_token_stream(),
-            name.to_token_stream(),
-        );
-
-        let tags: Vec<TokenStream> = fields
-            .iter()
-            .filter(|field| field.tag().is_some())
-            .map(|field| {
-                let f = field.ident();
-                let k = tag_kind(
-                    parent,
-                    &path_in("crate::mezzanine::", module, None),
-                    field,
-                    &dependencies,
-                );
-
-                let tag = field.tag().unwrap();
-
-                #[cfg(feature = "diagnostics")]
-                eprintln!(
-                    "mezzanine, module: {}, name: {}, field: {}",
-                    module.to_token_stream(),
-                    name.to_token_stream(),
-                    f.to_token_stream(),
-                );
-
-                if field.kind().is_primitive() {
-                    quote! {
-                        if let Some(#f) = value.#f
-                            && let Ok(encoded) = crate::primitive::tagged::TagField::encode(#tag, &#f) {
-                            tag_buffer.push(encoded);
-                        }
-                    }
-                } else if field.kind().is_sequence() {
-                    quote! {
-                        if let Some(#f) = value.#f {
-                            let mezzanine: #k = #f.into_iter().map(Into::into).collect();
-
-                            if let Ok(encoded) = crate::primitive::tagged::TagField::encode(#tag, &mezzanine) {
-                                tag_buffer.push(encoded);
-                            }
-                        }
-                    }
-                } else {
-                    quote! {
-                        if let Some(#f) = value.#f {
-                            let mezzanine: #k = #f.into();
-
-                            if let Ok(encoded) = crate::primitive::tagged::TagField::encode(#tag, &mezzanine) {
-                                tag_buffer.push(encoded);
-                            }
-                        }
-                    }
-                }
-            })
-            .collect();
-
-        let tag_capacity = tags.len();
-
-        let assignments: Vec<TokenStream> = fields
-            .iter()
-            .filter(|field| field.tag().is_none())
-            .map(|field| {
-                let f = field.ident();
-
-                if field.kind().is_primitive() || field.kind().is_sequence_of_primitive() {
-                    quote! {
-                        #f: value.#f
-                    }
-                } else if field.kind().is_sequence() {
-                    quote! {
-                        #f: value.#f.map(|v| v.into_iter().map(Into::into).collect())
-                    }
-                } else if field.nullable().is_some() {
-                    quote! {
-                        #f: value.#f.map(|#f|#f.into())
-                    }
-                } else {
-                    quote! {
-                        #f: value.#f.into()
-                    }
-                }
-            })
-            .collect();
-
-        let tagged_name = path_in("crate::", module, Some(name));
-
-        let from_tagged = (!fields.is_empty()).then(|| {
-            quote! {
-                impl From<#tagged_name> for #name {
-                    fn from(value: #tagged_name) -> Self {
-                        #[allow(unused_mut)]
-                        let mut tag_buffer = Vec::with_capacity(#tag_capacity);
-
-                        #(#tags)*
-
-                        Self {
-                            #(#assignments,)*
-                            tag_buffer: Some(tag_buffer.into()),
-                        }
-                    }
-                }
-            }
-        });
-
-        let derived = if fields.iter().any(Field::has_float) {
-            quote! {
-                #[derive(Clone, Debug, Default, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        } else {
-            quote! {
-                #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        };
-
-        quote! {
-            #derived
-            pub(crate) struct #name {
-                #(#vfk,)*
-                pub tag_buffer: Option<crate::primitive::tagged::TagBuffer>,
-            }
-
-            #from_tagged
-
-            #(#token_streams)*
-        }
+    let builders = builders(parent, module, name, fields, &dependencies);
+    quote! {
+        #declaration
+        #conversion
+        #maximum_allocation_size
+        #builders
+        #(#nested)*
+        #(#shared)*
     }
 }
 
 fn maximum_allocation_size(name: &Type, fields: &[Field], include_tag: bool) -> TokenStream {
-    let sizes = fields
-        .iter()
-        .filter(|field| include_tag || field.tag().is_none())
-        .map(|field| {
-            let f = field.ident();
-
-            quote! {
-                total += self.#f.maximum_allocation_size()?
-            }
-        })
-        .collect::<Vec<_>>();
+    let sized = held(fields, include_tag).map(Field::ident);
 
     // Every struct ends with a tag buffer in a flexible version, and none of it
     // was counted — so the estimate under-counted by a byte per struct, which is
@@ -795,10 +666,8 @@ fn maximum_allocation_size(name: &Type, fields: &[Field], include_tag: bool) -> 
     quote! {
         impl crate::MaximumAllocationSize for #name {
             fn maximum_allocation_size(&self) -> Result<usize, crate::Error> {
-                let mut total:usize = crate::tag_buffer_allowance(#tagged);
-
-                #(#sizes;)*
-
+                let mut total: usize = crate::tag_buffer_allowance(#tagged);
+                #(total += self.#sized.maximum_allocation_size()?;)*
                 Ok(total)
             }
         }
@@ -812,391 +681,153 @@ fn common_struct(
     fields: &[Field],
     include_tag: bool,
 ) -> TokenStream {
-    let vis = quote!(pub);
-    let vfk = visibility_field_kind(parent, Some(&vis), fields, module, &[], include_tag);
+    let declaration = declaration(parent, module, name, fields, &[], include_tag);
+    let conversion = conversion(module, parent, name, fields, include_tag);
+    if !include_tag {
+        return quote!(#declaration #conversion);
+    }
+
+    let builders = builders(parent, module, name, fields, &[]);
     let maximum_allocation_size = maximum_allocation_size(name, fields, include_tag);
-
-    if include_tag {
-        let assignments: Vec<TokenStream> = fields
-            .iter()
-            .filter(|field| include_tag || field.tag().is_none())
-            .map(|field| {
-                let f = field.ident();
-
-                if field.kind().is_primitive() || field.kind().is_sequence_of_primitive() {
-                    quote! {
-                        #f: value.#f
-                    }
-                } else if field.kind().is_sequence() {
-                    quote! {
-                        #f: value.#f.map(|v| v.into_iter().map(Into::into).collect())
-                    }
-                } else {
-                    quote! {
-                        #f: value.#f.into()
-                    }
-                }
-            })
-            .collect();
-
-        let builders = fields
-            .iter()
-            .map(|field| {
-                let ident = field.ident();
-                let kind = kind(parent, module, field, &[]);
-
-                quote! {
-                    pub fn #ident(mut self, #ident: #kind) -> Self {
-                        self.#ident = #ident;
-                        self
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let from = path_in("crate::mezzanine::", module, Some(name));
-
-        let derived = if fields.iter().any(Field::has_float) {
-            quote! {
-                #[derive(Clone, Debug, Default, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        } else {
-            quote! {
-                #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        };
-
-        let visibility = if include_tag {
-            quote! {
-                pub
-            }
-        } else {
-            quote! {
-                pub(crate)
-            }
-        };
-
-        quote! {
-            #[non_exhaustive]
-            #derived
-            #visibility struct #name {
-                #(#vfk,)*
-            }
-
-            impl #name {
-                #(#builders)*
-            }
-
-            #maximum_allocation_size
-
-            impl From<#from> for #name {
-                fn from(value: #from) -> Self {
-                    Self {
-                        #(#assignments,)*
-                    }
-                }
-            }
-        }
-    } else {
-        let tags: Vec<TokenStream> = fields
-            .iter()
-            .filter(|field| field.tag().is_some())
-            .map(|field| {
-                let f = field.ident();
-                let k = tag_kind(
-                    parent,
-                    &path_in("crate::mezzanine::", module, None),
-                    field,
-                    &[],
-                );
-
-                let tag = field.tag().unwrap();
-
-                #[cfg(feature = "diagnostics")]
-                eprintln!(
-                    "mezzanine, module: {}, name: {}, field: {}",
-                    module.to_token_stream(),
-                    name.to_token_stream(),
-                    f.to_token_stream(),
-                );
-
-                if field.kind().is_primitive() {
-                    quote! {
-                        if let Some(#f) = value.#f {
-                            if let Ok(encoded) = crate::primitive::tagged::TagField::encode(#tag, &#f) {
-                                tag_buffer.push(encoded);
-                            }
-                        }
-                    }
-                } else if field.kind().is_sequence() {
-                    quote! {
-                        if let Some(#f) = value.#f {
-                            let mezzanine: #k = #f.into_iter().map(Into::into).collect();
-
-                            if let Ok(encoded) = crate::primitive::tagged::TagField::encode(#tag, &mezzanine) {
-                                tag_buffer.push(encoded);
-                            }
-                        }
-                    }
-                } else {
-                    quote! {
-                        if let Some(#f) = value.#f {
-                            let mezzanine: #k = #f.into();
-
-                            if let Ok(encoded) = crate::primitive::tagged::TagField::encode(#tag, &mezzanine) {
-                                tag_buffer.push(encoded);
-                            }
-                        }
-                    }
-                }
-            })
-            .collect();
-
-        let tag_capacity = tags.len();
-
-        let assignments: Vec<TokenStream> = fields
-            .iter()
-            .filter(|field| field.tag().is_none())
-            .map(|field| {
-                let f = field.ident();
-
-                if field.kind().is_primitive() || field.kind().is_sequence_of_primitive() {
-                    quote! {
-                        #f: value.#f
-                    }
-                } else if field.kind().is_sequence() {
-                    quote! {
-                        #f: value.#f.map(|v| v.into_iter().map(Into::into).collect())
-                    }
-                } else {
-                    quote! {
-                        #f: value.#f.into()
-                    }
-                }
-            })
-            .collect();
-
-        let from = path_in("crate::", module, Some(name));
-
-        let derived = if fields.iter().any(Field::has_float) {
-            quote! {
-                #[derive(Clone, Debug, Default, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        } else {
-            quote! {
-                #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
-            }
-        };
-
-        quote! {
-            #derived
-            pub(crate) struct #name {
-                #(#vfk,)*
-                pub tag_buffer: Option<crate::primitive::tagged::TagBuffer>,
-            }
-
-            impl From<#from> for #name {
-                fn from(value: #from) -> Self {
-                    #[allow(unused_mut)]
-                    let mut tag_buffer = Vec::with_capacity(#tag_capacity);
-
-                    #(#tags)*
-
-                    Self {
-                        #(#assignments,)*
-                        tag_buffer: Some(tag_buffer.into()),
-                    }
-                }
-            }
-
-        }
+    quote! {
+        #declaration
+        #builders
+        #maximum_allocation_size
+        #conversion
     }
 }
 
 fn root(messages: &[Message], include_tag: bool) -> Vec<TokenStream> {
-    messages
-        .iter()
-        .map(|message| root_message_struct(message, include_tag))
-        .collect()
+    let mut modules = Vec::with_capacity(messages.len());
+    for message in messages {
+        modules.push(root_message_struct(message, include_tag));
+    }
+    modules
+}
+
+/// `Request` and `Response` tie each request to its response, by API key. A key
+/// with only one of the two generated has neither.
+fn pairings(messages: &[Message]) -> Vec<TokenStream> {
+    let mut by_key: BTreeMap<i16, (Option<Type>, Option<Type>)> = BTreeMap::new();
+    for message in messages {
+        let pair = by_key.entry(message.api_key()).or_default();
+        let slot = match message.kind() {
+            MessageKind::Request => &mut pair.0,
+            MessageKind::Response => &mut pair.1,
+        };
+        let earlier = slot.replace(message.type_name());
+        assert!(
+            earlier.is_none(),
+            "two {:?} for API key {}",
+            message.kind(),
+            message.api_key()
+        );
+    }
+
+    let mut paired = Vec::new();
+    for pair in by_key.into_values() {
+        let (Some(request), Some(response)) = pair else {
+            continue;
+        };
+        paired.push(quote! {
+            impl Request for #request {
+                type Response = #response;
+            }
+
+            impl Response for #response {
+                type Request = #request;
+            }
+        });
+    }
+    paired
+}
+
+/// A request matches a frame or a typed message carrying its API key, which is
+/// how a route is chosen.
+fn matcher(name: &Type) -> TokenStream {
+    let context = quote!(ctx: &rama::Context<State>);
+    let extensions = quote!(ext: Option<&mut rama::context::Extensions>);
+    quote! {
+        impl<State> rama::matcher::Matcher<State, Frame> for #name {
+            fn matches(&self, #extensions, #context, req: &Frame) -> bool {
+                req.api_key().is_ok_and(|api_key| api_key == Self::KEY)
+            }
+        }
+
+        impl<State, T> rama::matcher::Matcher<State, T> for #name
+        where
+            T: ApiKey,
+        {
+            fn matches(&self, #extensions, #context, req: &T) -> bool {
+                T::KEY == Self::KEY
+            }
+        }
+    }
 }
 
 fn process(messages: &[Message], include_tag: bool) -> TokenStream {
     let body_enum = body_enum(messages, include_tag);
     let root = root(messages, include_tag);
-
-    if include_tag {
-        let as_names = messages
-            .iter()
-            .map(|message| {
-                let name = message.type_name();
-
-                let module = module_of(&name);
-
-                let accessor = format!("As{}", spelled(&name)).to_case(Case::Snake);
-                let as_name = syn::parse_str::<syn::Path>(&accessor).unwrap();
-
-                quote! {
-                    pub fn #as_name(self) -> Option<#module::#name> {
-                        if let Self::#name(value) = self {
-                            Some(value)
-                        } else {
-                            None
-                        }
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let request_responses = {
-            let mapping = {
-                let mut mapping: BTreeMap<i16, (Option<Type>, Option<Type>)> = BTreeMap::new();
-
-                for message in messages.iter() {
-                    _ = mapping
-                        .entry(message.api_key())
-                        .and_modify(|entry| match message.kind() {
-                            MessageKind::Request => {
-                                assert_eq!(entry.0.replace(message.type_name()), None)
-                            }
-
-                            MessageKind::Response => {
-                                assert_eq!(entry.1.replace(message.type_name()), None)
-                            }
-                        })
-                        .or_insert(match message.kind() {
-                            MessageKind::Request => (Some(message.type_name()), None),
-
-                            MessageKind::Response => (None, Some(message.type_name())),
-                        });
-                }
-
-                mapping
-            };
-
-            mapping
-                .into_iter()
-                .filter(|(_, (request, response))| request.is_some() && response.is_some())
-                .map(|(_, (request, response))| {
-                    quote! {
-                        impl Request for #request {
-                            type Response = #response;
-                        }
-
-                        impl Response for #response {
-                            type Request = #request;
-                        }
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
-
-        let matchers = messages
-            .iter()
-            .filter(|message| message.kind() == MessageKind::Request)
-            .map(|message| {
-                let name = message.type_name();
-
-                quote! {
-                    impl<State> rama::matcher::Matcher<State, Frame> for #name {
-                        fn matches(
-                            &self,
-                            ext: Option<&mut rama::context::Extensions>,
-                            ctx: &rama::Context<State>,
-                            req: &Frame,
-                        ) -> bool {
-                            req.api_key().is_ok_and(|api_key| api_key == Self::KEY)
-                        }
-                    }
-
-                    impl<State, T> rama::matcher::Matcher<State, T> for #name
-                    where
-                        T: ApiKey,
-                    {
-                        fn matches(
-                            &self,
-                            ext: Option<&mut rama::context::Extensions>,
-                            ctx: &rama::Context<State>,
-                            req: &T,
-                        ) -> bool {
-                            T::KEY == Self::KEY
-                        }
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let api_keys = messages
-            .iter()
-            .map(|message| {
-                let name = message.type_name();
-
-                quote! {
-                    Self::#name(_) => #name::KEY,
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let api_names = messages
-            .iter()
-            .map(|message| {
-                let name = message.type_name();
-
-                quote! {
-                    Self::#name(_) => #name::NAME,
-                }
-            })
-            .collect::<Vec<_>>();
-
-        let maximum_allocation_size = messages
-            .iter()
-            .map(|message| {
-                let name = message.type_name();
-
-                quote! {
-                    Self::#name(message) => message.maximum_allocation_size(),
-                }
-            })
-            .collect::<Vec<_>>();
-
-        quote! {
-            #(#root)*
-
-            #body_enum
-
-            #(#request_responses)*
-
-            #(#matchers)*
-
-            impl Body {
-                #(#as_names)*
-
-                pub fn api_key(&self) -> i16 {
-                    match self {
-                        #(#api_keys)*
-                    }
-                }
-
-                pub fn api_name(&self) -> &str {
-                    match self {
-                        #(#api_names)*
-                    }
-                }
-            }
-
-            impl crate::MaximumAllocationSize for Body {
-                fn maximum_allocation_size(&self) -> Result<usize, crate::Error> {
-                    match self {
-                        #(#maximum_allocation_size)*
-                    }
-                }
-            }
-        }
-    } else {
-        quote! {
+    if !include_tag {
+        return quote! {
             mod mezzanine {
                 #(#root)*
 
                 #body_enum
+            }
+        };
+    }
+
+    let names: Vec<Type> = messages.iter().map(Message::type_name).collect();
+    let modules: Vec<syn::Path> = names.iter().map(module_of).collect();
+    let accessors = names.iter().map(|name| {
+        let accessor = format!("As{}", spelled(name)).to_case(Case::Snake);
+        format_ident!("{accessor}")
+    });
+    let pairings = pairings(messages);
+    let matchers = messages
+        .iter()
+        .filter(|message| message.kind() == MessageKind::Request)
+        .map(|message| matcher(&message.type_name()));
+
+    quote! {
+        #(#root)*
+
+        #body_enum
+
+        #(#pairings)*
+
+        #(#matchers)*
+
+        impl Body {
+            #(
+                pub fn #accessors(self) -> Option<#modules::#names> {
+                    if let Self::#names(value) = self {
+                        Some(value)
+                    } else {
+                        None
+                    }
+                }
+            )*
+
+            pub fn api_key(&self) -> i16 {
+                match self {
+                    #(Self::#names(_) => #names::KEY,)*
+                }
+            }
+
+            pub fn api_name(&self) -> &str {
+                match self {
+                    #(Self::#names(_) => #names::NAME,)*
+                }
+            }
+        }
+
+        impl crate::MaximumAllocationSize for Body {
+            fn maximum_allocation_size(&self) -> Result<usize, crate::Error> {
+                match self {
+                    #(Self::#names(message) => message.maximum_allocation_size(),)*
+                }
             }
         }
     }
@@ -1213,109 +844,105 @@ fn all(pattern: &str) -> Result<Vec<Message>> {
     Ok(messages)
 }
 
+/// A field's metadata, with its children: those it declares, or those of the
+/// common structure its type names.
 fn each_field_meta(
     field: &Field,
     common_structs: &Option<HashMap<Type, &CommonStruct>>,
 ) -> TokenStream {
+    let shared = || {
+        let named = common_structs.as_ref()?.get(&field.kind().type_name())?;
+        Some(named.fields().as_slice())
+    };
+    let children = field
+        .fields()
+        .or_else(shared)
+        .unwrap_or_default()
+        .iter()
+        .map(|child| each_field_meta(child, common_structs));
+
     let name = field.name().to_case(Case::Snake);
     let version = field.versions();
     let nullable = OptionWrapper::from(field.nullable());
     let kind = field.kind().name();
     let tag = OptionWrapper::from(field.tag());
     let tagged = OptionWrapper::from(field.tagged());
-
-    let shared = || {
-        let structures = common_structs.as_ref()?;
-        let named = structures.get(&field.kind().type_name())?;
-        Some(named.fields().as_slice())
-    };
-    let nested = field.fields().or_else(shared).unwrap_or_default();
-    let children: Vec<TokenStream> = nested
-        .iter()
-        .map(|nested| each_field_meta(nested, common_structs))
-        .collect();
-
-    quote! {
-        (#name,
-        &tansu_model::FieldMeta {
+    let meta = quote! {
+        tansu_model::FieldMeta {
             version: #version,
             nullable: #nullable,
             kind: tansu_model::KindMeta(#kind),
             tag: #tag,
             tagged: #tagged,
             fields: &[#(#children),*],
-        })
-    }
+        }
+    };
+    quote!((#name, &#meta))
 }
 
 fn each_message_meta(message: &Message) -> TokenStream {
+    let common_structs = message.common_structs().map(|declared| {
+        let by_type = declared
+            .iter()
+            .map(|structure| (structure.type_name(), structure));
+        by_type.collect::<HashMap<_, _>>()
+    });
+    let children = message
+        .fields()
+        .iter()
+        .map(|field| each_field_meta(field, &common_structs));
+
     let name = message.name();
     let api_key = message.api_key();
     let version = message.version();
     let message_kind = message.kind();
-
-    let common_structs = message.common_structs().map(|declared| {
-        let named = declared
-            .iter()
-            .map(|structure| (structure.type_name(), structure));
-        named.collect::<HashMap<_, _>>()
-    });
-    let fields = message.fields().iter();
-    let children = fields.map(|field| each_field_meta(field, &common_structs));
-
-    quote! {
-        (#name,
-        &tansu_model::MessageMeta {
+    let meta = quote! {
+        tansu_model::MessageMeta {
             name: #name,
             api_key: #api_key,
             version: #version,
             message_kind: #message_kind,
             fields: &[#(#children),*],
-        })
-    }
+        }
+    };
+    quote!((#name, &#meta))
 }
 
 fn message_meta(messages: &[Message]) -> TokenStream {
-    let meta = messages.iter().map(each_message_meta);
-    let len = messages.len();
-
+    let count = messages.len();
+    let entries = messages.iter().map(each_message_meta);
     quote! {
-        pub static MESSAGE_META : [(&str, &tansu_model::MessageMeta); #len] = [#(#meta, )*];
+        pub static MESSAGE_META: [(&str, &tansu_model::MessageMeta); #count] = [#(#entries,)*];
     }
 }
 
+/// Generates `generate.rs` from the descriptors of every API key the broker
+/// listens for: its request and its response alike, since only a request names
+/// its listeners.
 pub fn main() {
-    let messages = all("message/[A-Z]*Re[qs]*.json").unwrap_or_else(|e| panic!("all: {e:?}"));
+    let mut messages =
+        all("message/[A-Z]*Re[qs]*.json").unwrap_or_else(|error| panic!("all: {error:?}"));
 
-    let on_broker = |message: &&Message| {
-        let listeners = message.listeners().unwrap_or_default();
-        listeners.contains(&Listener::Broker)
-    };
-    let broker_api_keys: Vec<i16> = messages
+    let served: BTreeSet<i16> = messages
         .iter()
-        .filter(on_broker)
+        .filter(|message| {
+            let listeners = message.listeners().unwrap_or_default();
+            listeners.contains(&Listener::Broker)
+        })
         .map(Message::api_key)
         .collect();
-    let broker_messages: Vec<Message> = messages
-        .into_iter()
-        .filter(|message| broker_api_keys.contains(&message.api_key()))
-        .filter(|message| !message.fields().is_empty())
-        .collect();
+    messages.retain(|message| served.contains(&message.api_key()) && !message.fields().is_empty());
 
-    let tagged = process(&broker_messages, true);
-    let untagged = process(&broker_messages, false);
-    let message_meta = message_meta(&broker_messages);
-    let generated = quote! {
-        #tagged
-        #untagged
-        #message_meta
-    };
+    let tagged = process(&messages, true);
+    let untagged = process(&messages, false);
+    let meta = message_meta(&messages);
+    let source = quote!(#tagged #untagged #meta).to_string();
 
-    let source = generated.to_string();
-    let file = syn::parse_file(&source).unwrap_or_else(|_| panic!("{source}"));
-    let out_dir = env::var_os("OUT_DIR").unwrap();
+    let parsed = syn::parse_file(&source).unwrap_or_else(|_| panic!("{source}"));
+    let out_dir = env::var_os("OUT_DIR").expect("cargo sets OUT_DIR for a build script");
     let destination = Path::new(&out_dir).join("generate.rs");
-    fs::write(&destination, prettyplease::unparse(&file)).unwrap();
+    fs::write(&destination, prettyplease::unparse(&parsed))
+        .unwrap_or_else(|error| panic!("{}: {error}", destination.display()));
 
     println!("cargo::rerun-if-changed=build.rs");
 }
