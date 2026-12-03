@@ -1,0 +1,15 @@
+# SaslHandshake (API key 17), captured off Apache Kafka by `just capture-wire`.
+# Each entry is a request and the broker's response to it, as hex, and
+# names the image it came off. `client` is the client id a Kafka client
+# sent; `synthesized` is a request this crate re-encoded from a
+# neighbouring capture.
+
+request 0 apache/kafka:3.9.1 synthesized 
+00000011001100007ffffff900000005504c41494e
+response 0
+000000117ffffff90000000000010005504c41494e
+
+request 1 apache/kafka:3.9.1 client 
+00000011001100017ffffff900000005504c41494e
+response 1
+000000117ffffff90000000000010005504c41494e

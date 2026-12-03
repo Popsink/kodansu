@@ -104,9 +104,10 @@ the 9 Peter Morgan above.
 **One Popsink-added file is upstream code under a new name.** Worth checking for,
 because a file made by moving code out of an upstream file is inherited code under
 a new name, and the command above would call it ours. It happened once:
-`tansu-sans-io/tests/golden.rs` is #553's merge of upstream's `decode.rs`,
-`encode.rs` and `codec.rs`, so almost all of it is upstream's and it is listed
-`inherited`. Nothing else: comparing each added file's distinctive lines (over 40
+`tansu-sans-io/tests/golden.rs` was #553's merge of upstream's `decode.rs`,
+`encode.rs` and `codec.rs`, so almost all of it was upstream's and it was listed
+`inherited` until DEV-812 replaced its hand-typed tables with frames captured off
+a real broker (`tansu-sans-io/tests/wire/`). Nothing else: comparing each added file's distinctive lines (over 40
 characters, header stripped) against every line in the tree at the fork point, the
 highest overlap is 26%, and those matches are all `ObjectStore` trait-impl
 boilerplate.

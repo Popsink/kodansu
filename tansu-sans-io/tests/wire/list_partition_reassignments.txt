@@ -1,0 +1,11 @@
+# ListPartitionReassignments (API key 46), captured off Apache Kafka by `just capture-wire`.
+# Each entry is a request and the broker's response to it, as hex, and
+# names the image it came off. `client` is the client id a Kafka client
+# sent; `synthesized` is a request this crate re-encoded from a
+# neighbouring capture.
+
+request 0 apache/kafka:3.9.1 client adminclient-1
+0000003a002e000000000008000d61646d696e636c69656e742d310000007530020e636170747572652d3332
+373637040000000000000001000000020000
+response 0
+0000000e0000000800000000000000000100

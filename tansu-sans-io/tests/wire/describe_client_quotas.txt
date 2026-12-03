@@ -1,0 +1,18 @@
+# DescribeClientQuotas (API key 48), captured off Apache Kafka by `just capture-wire`.
+# Each entry is a request and the broker's response to it, as hex, and
+# names the image it came off. `client` is the client id a Kafka client
+# sent; `synthesized` is a request this crate re-encoded from a
+# neighbouring capture.
+
+request 0 apache/kafka:3.9.1 client adminclient-1
+000000330030000000000003000d61646d696e636c69656e742d31000000010009636c69656e742d69640000
+09636170747572652d3001
+response 0
+0000004a00000003000000000000000000000001000000010009636c69656e742d6964000963617074757265
+2d3000000001001270726f64756365725f627974655f726174654130000000000000
+
+request 1 apache/kafka:3.9.1 client adminclient-1
+000000350030000100000003000d61646d696e636c69656e742d3100020a636c69656e742d6964000e636170
+747572652d3332373637000100
+response 1
+0000000e0000000300000000000000010100

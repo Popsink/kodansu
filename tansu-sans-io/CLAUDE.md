@@ -37,7 +37,7 @@ tansu-sans-io/
 │       ├── deflated.rs      # Compressed record batches (wire format)
 │       └── inflated.rs      # Decompressed record batches (in-memory)
 ├── tests/                   # 17 test files
-│   ├── golden.rs            # Wire fixtures: bytes <-> value, both directions
+│   ├── golden.rs            # Captured wire frames (wire/), decoded and re-encoded byte for byte
 │   ├── api.rs               # API-level tests
 │   ├── snappy.rs            # Snappy compression tests
 │   └── ...

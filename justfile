@@ -45,6 +45,20 @@ nextest *args:
 test-doc:
     cargo test --workspace --doc --all-features
 
+# Recapture `tansu-sans-io/tests/wire/` off a real Apache Kafka (DEV-812): the
+# frames `tests/golden.rs` round trips. Needs Docker, and only this recipe does;
+# the tests read the committed files. The keys are every API the broker
+# advertises (`tansu-broker/tests/wire_fixtures.rs` fails when they drift),
+# plus OffsetForLeaderEpoch (23) and ListTransactions (66), which the fixtures
+# this replaced covered. 3.9 serves every version the descriptors declare but
+# the KIP-848 group APIs' v1, which only 4.x has; the second run merges those
+# in. See docs/testing.md.
+capture-wire:
+    cargo run --package tansu-sans-io --example wire_capture -- \
+      --keys 0,1,2,3,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,28,29,30,31,32,36,42,44,46,48,49,50,51,60,66,68,69,75
+    cargo run --package tansu-sans-io --example wire_capture -- \
+      --image apache/kafka:4.1.1 --merge --keys 68,69
+
 # The `tansu-storage` suite against whatever object store `url` names (#357).
 #
 # `TANSU_TEST_STORAGE_URL` is what every test in the crate builds from, defaulting
@@ -1376,6 +1390,17 @@ fmt:
 # repetition over the message names. The generated `generate.rs` is byte for
 # byte what it was. Code went and no comment, so the ratio rises.
 #
+#   defork  -5173 lines, the golden fixtures captured off a broker  2823 -> 2822  2.6260 -> 2.7509
+#
+# `tansu-sans-io/tests/golden.rs` (DEV-812). Its 79 upstream byte tables
+# and value literals become 41 files of frames captured off Apache Kafka under
+# `tests/wire/`, which are not Rust and are not counted, behind one round
+# trip. The seven Popsink fixtures stay, the encode-only four
+# now set their field on a capture. `examples/wire_capture.rs` and
+# `tansu-broker/tests/wire_fixtures.rs` come with it, with no `//`. Thousands
+# of lines of code went and one uncited comment, so the ratio rises and the
+# ceiling follows the measured value.
+#
 # The number lives here and nowhere else, unlike `coverage-ci`'s floor, which
 # `pr.yml` passes in: a second copy of a threshold this tight would mean `just
 # comments` on a laptop passing while CI fails.
@@ -1385,7 +1410,7 @@ fmt:
 # tracked, so neither can be counted.
 
 # Non-doc comment density per file and repo-wide, failing over ceiling%.
-comments ceiling="2.6260" top="12":
+comments ceiling="2.7509" top="12":
     #!/usr/bin/env bash
     set -euo pipefail
     # One awk over the whole list, deliberately not `| xargs awk`: xargs would
