@@ -1355,6 +1355,17 @@ fmt:
 # `unnamed`. Nearly every line it keeps from upstream is a trait method's
 # signature. A little code went and no comment, so the ceiling rises.
 #
+#   defork  -119 lines, the protocol decoder rewritten  2823 -> 2823  2.6151 -> 2.6180
+#
+# `de.rs`, the decoder that mirrors `ser.rs` (DEV-809). Reads go through
+# `fixed` and `octets`, lengths through `compact_length`, `bytes_length` and
+# `nullable_length`, refusals through `unexpected`. A record batch is split out
+# of the records rather than copied, which is most of a 30% faster decode.
+# `decode_bench` gains a produce request and a fetch response either side of
+# flexible, with no `//`. Code went and no comment, so the ratio rises; the
+# ceiling had drifted 0.06 above main since the encoder, and comes back down to
+# the measured value.
+#
 # The number lives here and nowhere else, unlike `coverage-ci`'s floor, which
 # `pr.yml` passes in: a second copy of a threshold this tight would mean `just
 # comments` on a laptop passing while CI fails.
@@ -1364,7 +1375,7 @@ fmt:
 # tracked, so neither can be counted.
 
 # Non-doc comment density per file and repo-wide, failing over ceiling%.
-comments ceiling="2.6746" top="12":
+comments ceiling="2.6181" top="12":
     #!/usr/bin/env bash
     set -euo pipefail
     # One awk over the whole list, deliberately not `| xargs awk`: xargs would
