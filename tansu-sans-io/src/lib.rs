@@ -1373,27 +1373,35 @@ impl From<Compression> for i16 {
 /// producer's snappy batches arrive in.
 const XERIAL_MAGIC: &[u8; 8] = b"\x82SNAPPY\0";
 
-/// Decompresses a snappy batch, raw or framed by snappy-java, whose header is
-/// [`XERIAL_MAGIC`], a version and a compatible version, and then the length of
-/// the first block. See
+/// Decompresses a snappy batch, raw or framed by snappy-java.
+///
+/// The framing is [`XERIAL_MAGIC`], a version and a compatible version, then
+/// one or more blocks, each a raw snappy block behind its length. snappy-java
+/// cuts a block every 32 KiB of input, so a Java producer's batch larger than
+/// that arrives as several. See
 /// <https://github.com/xerial/snappy-java/tree/master?tab=readme-ov-file#compatibility-notes>.
 fn unsnap(compressed: &[u8]) -> Result<Bytes> {
-    let raw = match compressed.strip_prefix(XERIAL_MAGIC) {
-        None => compressed,
-        Some(mut framed) => {
-            let version = framed.try_get_i32()?;
-            let compatible_version = framed.try_get_i32()?;
-            let block_size = framed.try_get_i32()?;
-            debug!(version, compatible_version, block_size);
-            framed
-        }
+    let mut decoder = snap::raw::Decoder::new();
+
+    let Some(mut framed) = compressed.strip_prefix(XERIAL_MAGIC) else {
+        return Ok(decoder.decompress_vec(compressed)?.into());
     };
 
-    snap::raw::Decoder::new()
-        .decompress_vec(raw)
-        .map(Bytes::from)
-        .map_err(Into::into)
-        .inspect_err(|err| error!(?err))
+    let version = framed.try_get_i32()?;
+    let compatible_version = framed.try_get_i32()?;
+    debug!(version, compatible_version);
+
+    let mut inflated = Vec::new();
+    while framed.has_remaining() {
+        let length = usize::try_from(framed.try_get_i32()?)?;
+        let (block, rest) = framed.split_at_checked(length).ok_or(TryGetError {
+            requested: length,
+            available: framed.len(),
+        })?;
+        inflated.extend(decoder.decompress_vec(block)?);
+        framed = rest;
+    }
+    Ok(inflated.into())
 }
 
 impl Compression {
@@ -1404,7 +1412,8 @@ impl Compression {
             Self::Snappy => {
                 let mut compressed = Vec::new();
                 _ = deflated.read_to_end(&mut compressed)?;
-                Box::new(unsnap(&compressed)?.reader())
+                let inflated = unsnap(&compressed).inspect_err(|err| error!(?err))?;
+                Box::new(inflated.reader())
             }
             Self::Lz4 => Box::new(lz4::Decoder::new(deflated)?),
             Self::Zstd => Box::new(zstd::stream::read::Decoder::with_buffer(deflated)?),
@@ -2072,9 +2081,44 @@ mod tests {
     }
 
     #[test]
+    fn xerial_framed_in_more_than_one_block() -> Result<()> {
+        let first = b"the first 32 KiB block".repeat(3);
+        let second = b"and the block after it".repeat(2);
+
+        let mut framed = XERIAL_MAGIC.to_vec();
+        framed.extend(1i32.to_be_bytes());
+        framed.extend(1i32.to_be_bytes());
+        for block in [&first, &second] {
+            let compressed = snap::raw::Encoder::new().compress_vec(block)?;
+            framed.extend(i32::try_from(compressed.len())?.to_be_bytes());
+            framed.extend(compressed);
+        }
+
+        assert_eq!(
+            [first, second].concat(),
+            inflate(Compression::Snappy, Vec::leak(framed))?
+        );
+        Ok(())
+    }
+
+    #[test]
     fn truncated_xerial_header_is_an_error_not_a_panic() {
         assert!(inflate(Compression::Snappy, b"\x82SNAPPY\0").is_err());
         assert!(inflate(Compression::Snappy, b"\x82SNAPPY\0\0\0\0\x01\0\0\0\x01\0\0").is_err());
+        assert!(
+            inflate(
+                Compression::Snappy,
+                b"\x82SNAPPY\0\0\0\0\x01\0\0\0\x01\0\0\0\x09\x02"
+            )
+            .is_err()
+        );
+        assert!(
+            inflate(
+                Compression::Snappy,
+                b"\x82SNAPPY\0\0\0\0\x01\0\0\0\x01\xff\xff\xff\xff"
+            )
+            .is_err()
+        );
     }
 }
 

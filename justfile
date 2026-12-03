@@ -1401,6 +1401,16 @@ fmt:
 # of lines of code went and one uncited comment, so the ratio rises and the
 # ceiling follows the measured value.
 #
+#   defork  -343 lines, the sans-io crate root rewritten  2822 -> 2820  2.7509 -> 2.7582
+#
+# `tansu-sans-io/src/lib.rs` (DEV-810). `ErrorCode`'s three 121-arm matches
+# become one `error_codes!` table, and each other protocol enum's two
+# directions one `wire_codes!` table, so a decode cannot disagree with its
+# encode. Request and response frames share one sized-buffer encode. Of the two
+# uncited `//`, the header's tag-buffer note now cites #312 and the snappy-java
+# link moved into a doc comment. Far more code went than comment, so the ratio
+# rises and the ceiling follows it.
+#
 # The number lives here and nowhere else, unlike `coverage-ci`'s floor, which
 # `pr.yml` passes in: a second copy of a threshold this tight would mean `just
 # comments` on a laptop passing while CI fails.
@@ -1410,7 +1420,7 @@ fmt:
 # tracked, so neither can be counted.
 
 # Non-doc comment density per file and repo-wide, failing over ceiling%.
-comments ceiling="2.7509" top="12":
+comments ceiling="2.7582" top="12":
     #!/usr/bin/env bash
     set -euo pipefail
     # One awk over the whole list, deliberately not `| xargs awk`: xargs would
