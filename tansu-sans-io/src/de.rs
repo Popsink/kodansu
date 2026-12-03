@@ -13,18 +13,12 @@
 // limitations under the License.
 
 use crate::{Error, Result, RootMessageMeta};
-use bytes::{Buf, BufMut, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use serde::{
     Deserializer,
     de::{DeserializeSeed, EnumAccess, SeqAccess, VariantAccess, Visitor},
 };
-use std::{
-    any::{type_name, type_name_of_val},
-    collections::VecDeque,
-    fmt,
-    io::Read,
-    str::from_utf8,
-};
+use std::{any::type_name, collections::VecDeque, fmt, io::Read, str::from_utf8};
 use tansu_model::{FieldMeta, MessageMeta};
 use tracing::{debug, warn};
 
@@ -53,9 +47,8 @@ enum Container {
 
 impl Container {
     fn name(&self) -> &'static str {
-        match self {
-            Self::Struct { name, .. } | Self::Enum { name, .. } => name,
-        }
+        let (Self::Struct { name, .. } | Self::Enum { name, .. }) = *self;
+        name
     }
 }
 
@@ -87,10 +80,10 @@ impl From<&'static [(&'static str, &'static FieldMeta)]> for FieldLookup {
 impl FieldLookup {
     #[must_use]
     pub(crate) fn field(&self, name: &str) -> Option<&'static FieldMeta> {
-        self.0
+        let Self(fields) = self;
+        fields
             .iter()
-            .find(|(found, _)| name == *found)
-            .map(|(_, meta)| *meta)
+            .find_map(|&(found, meta)| (found == name).then_some(meta))
     }
 }
 
@@ -104,72 +97,75 @@ struct Meta {
 
 impl Default for Meta {
     fn default() -> Self {
+        let parse = VecDeque::with_capacity(PARSE_DEPTH);
         Self {
-            message: Default::default(),
-            structures: Default::default(),
-            field: Default::default(),
-            parse: VecDeque::with_capacity(PARSE_DEPTH),
+            message: None,
+            structures: None,
+            field: None,
+            parse,
         }
     }
 }
 
+impl Meta {
+    /// Makes `message` the schema every field from here on is read against.
+    fn enter(&mut self, message: &'static MessageMeta) {
+        self.message = Some(message);
+        self.structures = Some(message.structures());
+        self.parse.push_front(message.fields.into());
+    }
+}
+
+/// The error for a form the wire format cannot carry.
+fn unexpected<T: ?Sized>() -> Error {
+    Error::UnexpectedType(type_name::<T>().into())
+}
+
+/// [`unexpected`], with what the caller named the form in front.
+fn unexpected_as<T: ?Sized>(named: impl fmt::Display) -> Error {
+    Error::UnexpectedType(format!("{named}:{}", type_name::<T>()))
+}
+
+/// The two kinds of fixed-width length prefix outside a flexible version.
+#[derive(Clone, Copy)]
+enum Width {
+    Short,
+    Long,
+}
+
 impl<'de> Decoder<'de> {
     pub fn new(reader: &'de mut dyn Read) -> Self {
-        Self {
-            reader,
-            containers: VecDeque::with_capacity(PARSE_DEPTH),
-            field: None,
-            kind: None,
-            api_key: None,
-            api_version: None,
-            meta: Meta::default(),
-            length: None,
-            in_seq_of_primitive: false,
-            path: VecDeque::with_capacity(PARSE_DEPTH),
-            in_records: false,
-            message_max_size: None,
-        }
+        Self::with(reader, None, None, None, Meta::default())
     }
 
     pub(crate) fn request(reader: &'de mut dyn Read) -> Self {
-        Self {
-            reader,
-            containers: VecDeque::with_capacity(PARSE_DEPTH),
-            field: None,
-            kind: Some(Kind::Request),
-            api_key: None,
-            api_version: None,
-            meta: Meta::default(),
-            length: None,
-            in_seq_of_primitive: false,
-            path: VecDeque::with_capacity(PARSE_DEPTH),
-            in_records: false,
-            message_max_size: None,
-        }
+        Self::with(reader, Some(Kind::Request), None, None, Meta::default())
     }
 
     pub(crate) fn response(reader: &'de mut dyn Read, api_key: i16, api_version: i16) -> Self {
+        let mut meta = Meta::default();
+        if let Some(&message) = RootMessageMeta::messages().responses().get(&api_key) {
+            meta.enter(message);
+        }
+        let kind = Some(Kind::Response);
+        Self::with(reader, kind, Some(api_key), Some(api_version), meta)
+    }
+
+    fn with(
+        reader: &'de mut dyn Read,
+        kind: Option<Kind>,
+        api_key: Option<i16>,
+        api_version: Option<i16>,
+        meta: Meta,
+    ) -> Self {
         Self {
             reader,
             containers: VecDeque::with_capacity(PARSE_DEPTH),
             field: None,
-            kind: Some(Kind::Response),
-            api_key: Some(api_key),
-            api_version: Some(api_version),
-            meta: RootMessageMeta::messages()
-                .responses()
-                .get(&api_key)
-                .map_or_else(Meta::default, |meta| {
-                    let mut parse = VecDeque::with_capacity(PARSE_DEPTH);
-                    parse.push_front(meta.fields.into());
-
-                    Meta {
-                        message: Some(*meta),
-                        structures: Some(meta.structures()),
-                        parse,
-                        ..Default::default()
-                    }
-                }),
+            kind,
+            api_key,
+            api_version,
+            meta,
             length: None,
             in_seq_of_primitive: false,
             path: VecDeque::with_capacity(PARSE_DEPTH),
@@ -178,55 +174,52 @@ impl<'de> Decoder<'de> {
         }
     }
 
+    /// The field being read, outermost first: `topics.partitions.index`.
     #[must_use]
     fn field_name(&self) -> String {
-        self.path.iter().fold(String::new(), |acc, step| {
-            if acc.is_empty() {
-                (*step).to_string()
-            } else {
-                format!("{step}.{acc}")
-            }
-        })
+        let outermost_first: Vec<_> = self.path.iter().rev().copied().collect();
+        outermost_first.join(".")
     }
 
     fn in_header(&self) -> bool {
-        self.containers
-            .front()
-            .is_some_and(|c| c.name() == "HeaderMezzanine")
+        self.containers.front().map(Container::name) == Some("HeaderMezzanine")
+    }
+
+    fn is_client_id(&self) -> bool {
+        self.field == Some("client_id")
     }
 
     #[must_use]
     fn is_flexible(&self) -> bool {
-        if self.in_header()
-            && ((self.kind.is_some_and(|kind| kind == Kind::Request)
-                && self.field.is_some_and(|field| field == "client_id"))
-                || (self.kind.is_some_and(|kind| kind == Kind::Response)
-                    && self.api_key.is_some_and(|api_key| api_key == 18)))
-        {
-            false
-        } else {
-            self.meta.message.is_some_and(|meta| {
-                self.api_version
-                    .is_some_and(|api_version| meta.is_flexible(api_version))
-            })
+        let fixed_in_header = match self.kind {
+            Some(Kind::Request) => self.is_client_id(),
+            Some(Kind::Response) => self.api_key == Some(18),
+            None => false,
+        };
+
+        if self.in_header() && fixed_in_header {
+            return false;
+        }
+
+        match (self.meta.message, self.api_version) {
+            (Some(message), Some(api_version)) => message.is_flexible(api_version),
+            _ => false,
         }
     }
 
     #[must_use]
     fn is_valid(&self) -> bool {
-        self.api_version.is_none_or(|api_version| {
-            self.meta
-                .field
-                .is_none_or(|field| field.version.within(api_version))
-        })
+        match (self.meta.field, self.api_version) {
+            (Some(field), Some(api_version)) => field.version.within(api_version),
+            _ => true,
+        }
     }
 
     fn is_nullable(&self) -> bool {
-        self.api_version.is_some_and(|api_version| {
-            self.meta
-                .field
-                .is_some_and(|field| field.is_nullable(api_version))
-        })
+        match (self.meta.field, self.api_version) {
+            (Some(field), Some(api_version)) => field.is_nullable(api_version),
+            _ => false,
+        }
     }
 
     #[must_use]
@@ -238,7 +231,7 @@ impl<'de> Decoder<'de> {
 
     #[must_use]
     fn is_structure(&self) -> bool {
-        self.meta.field.is_some_and(|field| field.is_structure())
+        self.meta.field.is_some_and(FieldMeta::is_structure)
     }
 
     fn is_records(&self) -> bool {
@@ -247,107 +240,217 @@ impl<'de> Decoder<'de> {
 
     #[must_use]
     fn is_string(&self) -> bool {
-        self.in_header() && self.field.is_some_and(|field| field == "client_id")
-            || self.meta.field.is_some_and(|field| field.kind.is_string())
+        let header = self.in_header() && self.is_client_id();
+        header || self.meta.field.is_some_and(|field| field.kind.is_string())
+    }
+
+    fn is_seq_of_primitive(&self) -> bool {
+        self.meta.field.is_some_and(|field| {
+            field
+                .kind
+                .kind_of_sequence()
+                .is_some_and(|element| element.is_primitive())
+        })
+    }
+
+    /// A string, or an element of an array of strings, carries an `i16`
+    /// length outside a flexible version; everything else an `i32`.
+    fn width(&self) -> Width {
+        let element_is_string = self.in_seq_of_primitive
+            && self.meta.field.is_some_and(|field| {
+                field
+                    .kind
+                    .kind_of_sequence()
+                    .is_some_and(|element| element.is_string())
+            });
+
+        if self.is_string() || element_is_string {
+            Width::Short
+        } else {
+            Width::Long
+        }
+    }
+
+    fn max_size(&self) -> usize {
+        self.message_max_size.unwrap_or(MESSAGE_MAX_SIZE)
+    }
+
+    fn fixed<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut buf = [0u8; N];
+        self.reader.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// Reads `length` bytes, refusing a length past the maximum message size
+    /// before anything is allocated for it.
+    fn octets(&mut self, length: usize) -> Result<Vec<u8>> {
+        if length > self.max_size() {
+            return Err(Error::MessageMaxSizeExceeded(length));
+        }
+
+        let mut buf = vec![0u8; length];
+        self.reader.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    fn decoded(&self, value: &dyn fmt::Debug) {
+        debug!(field = self.field_name(), ?value);
+    }
+
+    /// The unsigned varint of a flexible version's length, which is the
+    /// length plus one.
+    fn compact_length(&mut self) -> Result<u32> {
+        self.unsigned_varint()?
+            .checked_sub(1)
+            .ok_or(Error::Overflow)
+    }
+
+    /// The length of a byte array: compact when flexible, otherwise a `u32`.
+    fn bytes_length(&mut self) -> Result<usize> {
+        let length = if self.is_flexible() {
+            self.compact_length()?
+        } else {
+            u32::from_be_bytes(self.fixed()?)
+        };
+        usize::try_from(length).map_err(Into::into)
+    }
+
+    /// The length of a nullable string or array, `None` when it is null: a
+    /// zero varint when flexible, otherwise `-1` at `width`.
+    fn nullable_length(&mut self, width: Width) -> Result<Option<usize>> {
+        if self.is_flexible() {
+            return match self.unsigned_varint()? {
+                0 => Ok(None),
+                length => usize::try_from(length - 1).map(Some).map_err(Into::into),
+            };
+        }
+
+        let length = match width {
+            Width::Short => i32::from(i16::from_be_bytes(self.fixed()?)),
+            Width::Long => i32::from_be_bytes(self.fixed()?),
+        };
+        debug!(length);
+
+        if length == -1 {
+            Ok(None)
+        } else {
+            usize::try_from(length).map(Some).map_err(Into::into)
+        }
     }
 
     fn read_mandatory_non_nullable_length(&mut self) -> Result<()> {
-        debug!(
-            "header mezzanine: {}, nullable: {}, valid: {}",
-            self.in_header(),
-            self.is_nullable(),
-            self.is_valid(),
-        );
-
         // An element of a nullable array of strings is itself a non-nullable
         // string: the nullability is the array's. Reading it as nullable left
         // `ConsumerGroupHeartbeat`'s `SubscribedTopicNames` undecodable (#612).
         let nullable = self.is_nullable() && !self.in_seq_of_primitive;
 
         if self.in_header() || nullable || !self.is_valid() {
-            debug!(
-                "field: {} is not a mandatory non nullable length",
-                self.field_name()
-            );
             return Ok(());
         }
 
-        debug!(
-            "read_non_nullable_length, field: {}, flexible: {}, string: {}",
-            self.field_name(),
-            self.is_flexible(),
-            self.is_string(),
-        );
-
-        if self.is_flexible() {
-            self.length = self
-                .unsigned_varint()
-                .and_then(|length| length.checked_sub(1).ok_or(Error::Overflow))
-                .and_then(|length| TryInto::try_into(length).map_err(Into::into))
-                .map(Some)?;
-        } else if self.is_string()
-            || (self.in_seq_of_primitive
-                && self.meta.field.is_some_and(|field| {
-                    field
-                        .kind
-                        .kind_of_sequence()
-                        .is_some_and(|sk| sk.is_string())
-                }))
-        {
-            let mut buf = [0u8; 2];
-            self.reader.read_exact(&mut buf)?;
-
-            let length = i16::from_be_bytes(buf);
-            debug!("length: {length}");
-            self.length = Some(length.try_into()?);
+        let length = if self.is_flexible() {
+            usize::try_from(self.compact_length()?)?
         } else {
-            let mut buf = [0u8; 4];
-            self.reader.read_exact(&mut buf)?;
+            match self.width() {
+                Width::Short => usize::try_from(i16::from_be_bytes(self.fixed()?))?,
+                Width::Long => usize::try_from(i32::from_be_bytes(self.fixed()?))?,
+            }
+        };
 
-            let length = i32::from_be_bytes(buf);
-            debug!("length: {length}");
-            self.length = Some(length.try_into()?);
-        }
-
+        debug!(field = self.field_name(), length);
+        self.length = Some(length);
         Ok(())
     }
 
+    /// Reads up to five bytes, low seven bits first. A sixth is read and then
+    /// refused, and bits past the thirty-second are dropped.
     fn unsigned_varint(&mut self) -> Result<u32> {
         const CONTINUATION: u8 = 0b1000_0000;
-        const MASK: u8 = 0b0111_1111;
-        let mut shift = 0u8;
-        let mut accumulator = 0u32;
-        let mut done = false;
+        const PAYLOAD: u8 = 0b0111_1111;
 
-        let mut buf = [0u8; 1];
+        let mut value = 0u32;
 
-        while !done {
-            self.reader.read_exact(&mut buf)?;
+        for shift in (0..).step_by(7) {
+            let [byte] = self.fixed()?;
 
-            if buf[0] & CONTINUATION == CONTINUATION {
-                accumulator = u32::from(buf[0] & MASK)
-                    .checked_shl(shift as u32)
-                    .and_then(|intermediate| accumulator.checked_add(intermediate))
-                    .ok_or(Error::Overflow)?;
+            if shift >= u32::BITS {
+                return Err(Error::Overflow);
+            }
 
-                shift = shift.checked_add(7).ok_or(Error::Overflow)?;
-            } else {
-                accumulator = u32::from(buf[0])
-                    .checked_shl(shift as u32)
-                    .and_then(|intermediate| accumulator.checked_add(intermediate))
-                    .ok_or(Error::Overflow)?;
+            value |= u32::from(byte & PAYLOAD) << shift;
 
-                done = true;
+            if byte & CONTINUATION == 0 {
+                break;
             }
         }
 
-        Ok(accumulator)
+        Ok(value)
     }
+
+    /// Records the request header's API key and version as they go past,
+    /// loading the request's schema from the key.
+    fn header_i16(&mut self, value: i16) {
+        let request_header = matches!(
+            self.containers.front(),
+            Some(Container::Struct {
+                name: "HeaderMezzanine",
+                ..
+            })
+        );
+
+        if !request_header {
+            return;
+        }
+
+        match self.field {
+            Some("api_key") => {
+                self.api_key = Some(value);
+
+                if let Some(&message) = RootMessageMeta::messages().requests().get(&value) {
+                    self.meta.enter(message);
+                }
+            }
+
+            Some("api_version") => self.api_version = Some(value),
+
+            _ => (),
+        }
+    }
+
+    fn structure(&self, name: &str) -> Option<&'static FieldMeta> {
+        self.meta
+            .structures
+            .iter()
+            .flatten()
+            .find_map(|&(found, meta)| (found == name).then_some(meta))
+    }
+
+    /// Visits a struct with `lookup` resolving its fields.
+    fn nested<V>(
+        &mut self,
+        lookup: FieldLookup,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value>
+    where
+        V: Visitor<'de>,
+    {
+        self.meta.parse.push_front(lookup);
+        let outcome = visitor.visit_seq(Struct::new(self, name, fields));
+        _ = self.meta.parse.pop_front();
+        outcome
+    }
+}
+
+/// The frame and the header are structs the message metadata does not list.
+fn is_envelope(name: &str) -> bool {
+    matches!(name, "Frame" | "HeaderMezzanine")
 }
 
 impl fmt::Debug for Decoder<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct(stringify!(Self)).finish()
+        f.debug_struct("Self").finish()
     }
 }
 
@@ -358,22 +461,16 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8];
-        self.reader.read_exact(&mut buf)?;
-        let v = buf[0] != 0;
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let [byte] = self.fixed()?;
+        let v = byte != 0;
+        self.decoded(&v);
         visitor.visit_bool(v)
     }
 
@@ -381,15 +478,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8];
-        self.reader.read_exact(&mut buf)?;
-        let v = i8::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = i8::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_i8(v)
     }
 
@@ -397,45 +487,9 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 2];
-        self.reader.read_exact(&mut buf)?;
-        let v = i16::from_be_bytes(buf);
-
-        match (self.containers.front(), self.field) {
-            (
-                Some(Container::Struct {
-                    name: "HeaderMezzanine",
-                    ..
-                }),
-                Some("api_key"),
-            ) => {
-                _ = self.api_key.replace(v);
-
-                if let Some(meta) = RootMessageMeta::messages().requests().get(&v) {
-                    self.meta.message = Some(*meta);
-                    self.meta.structures = Some(meta.structures());
-                    self.meta.parse.push_front(meta.fields.into());
-                }
-            }
-
-            (
-                Some(Container::Struct {
-                    name: "HeaderMezzanine",
-                    ..
-                }),
-                Some("api_version"),
-            ) => {
-                _ = self.api_version.replace(v);
-            }
-
-            _ => (),
-        }
-
-        debug!(
-            field = self.field_name(),
-            value = v,
-            type_name = type_name::<V::Value>(),
-        );
+        let v = i16::from_be_bytes(self.fixed()?);
+        self.header_i16(v);
+        self.decoded(&v);
         visitor.visit_i16(v)
     }
 
@@ -443,15 +497,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 4];
-        self.reader.read_exact(&mut buf)?;
-        let v = i32::from_be_bytes(buf);
-
-        debug!(
-            field = self.field_name(),
-            v,
-            type_name = type_name::<V::Value>(),
-        );
+        let v = i32::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_i32(v)
     }
 
@@ -459,15 +506,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 8];
-        self.reader.read_exact(&mut buf)?;
-        let v = i64::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = i64::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_i64(v)
     }
 
@@ -475,15 +515,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8];
-        self.reader.read_exact(&mut buf)?;
-        let v = u8::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = u8::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_u8(v)
     }
 
@@ -491,15 +524,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 2];
-        self.reader.read_exact(&mut buf)?;
-        let v = u16::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = u16::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_u16(v)
     }
 
@@ -507,15 +533,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 4];
-        self.reader.read_exact(&mut buf)?;
-        let v = u32::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = u32::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_u32(v)
     }
 
@@ -523,15 +542,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 8];
-        self.reader.read_exact(&mut buf)?;
-        let v = u64::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = u64::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_u64(v)
     }
 
@@ -539,15 +551,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 4];
-        self.reader.read_exact(&mut buf)?;
-        let v = f32::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = f32::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_f32(v)
     }
 
@@ -555,15 +560,8 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        let mut buf = [0u8; 8];
-        self.reader.read_exact(&mut buf)?;
-        let v = f64::from_be_bytes(buf);
-
-        debug!(
-            "field: {}, value: {v}:{}",
-            self.field_name(),
-            type_name::<V::Value>(),
-        );
+        let v = f64::from_be_bytes(self.fixed()?);
+        self.decoded(&v);
         visitor.visit_f64(v)
     }
 
@@ -571,10 +569,7 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        if let Some(field) = self.field {
-            debug!("struct: {:?}, field: {}", self.containers.front(), field);
-        }
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_str<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -583,104 +578,42 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     {
         self.read_mandatory_non_nullable_length()?;
 
-        self.length
-            .ok_or(Error::StringWithoutLength)
-            .and_then(|length| {
-                if length > self.message_max_size.unwrap_or(MESSAGE_MAX_SIZE) {
-                    return Err(Error::MessageMaxSizeExceeded(length));
-                }
-
-                let mut buf = vec![0u8; length];
-                self.reader.read_exact(&mut buf)?;
-                from_utf8(buf.as_slice())
-                    .map_err(Into::into)
-                    .inspect(|v| debug!("visitor: {}, v: {v}", type_name_of_val(&visitor)))
-                    .and_then(|s| visitor.visit_str(s))
-            })
+        let length = self.length.ok_or(Error::StringWithoutLength)?;
+        let buf = self.octets(length)?;
+        let v = from_utf8(&buf)?;
+        self.decoded(&v);
+        visitor.visit_str(v)
     }
 
     fn deserialize_string<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        debug!(
-            field = self.field_name(),
-            is_nullable = self.meta.field.is_some_and(|field| self
-                .api_version
-                .is_some_and(|api_version| field.is_nullable(api_version)))
-        );
-
         if self.length.is_none() {
             self.read_mandatory_non_nullable_length()?;
         }
 
-        if let Some(length) = self.length.take() {
-            if length > self.message_max_size.unwrap_or(MESSAGE_MAX_SIZE) {
-                return Err(Error::MessageMaxSizeExceeded(length));
-            }
-
-            let mut buf = vec![0u8; length];
-            self.reader.read_exact(&mut buf)?;
-
-            String::from_utf8(buf)
-                .map_err(Into::into)
-                .inspect(|v| {
-                    debug!(field = self.field_name(), value = v);
-                })
-                .and_then(|s| visitor.visit_string(s))
-        } else {
-            Err(Error::StringWithoutLength)
-        }
+        let length = self.length.take().ok_or(Error::StringWithoutLength)?;
+        let v = String::from_utf8(self.octets(length)?)?;
+        self.decoded(&v);
+        visitor.visit_string(v)
     }
 
     fn deserialize_bytes<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        if let Some(field) = self.field {
-            debug!("struct: {:?}, field: {}", self.containers.front(), field);
-        }
-
-        let length = if self.is_flexible() {
-            self.unsigned_varint()
-                .and_then(|length| usize::try_from(length - 1).map_err(Into::into))?
-        } else {
-            let mut buf = [0u8; 4];
-
-            self.reader.read_exact(&mut buf)?;
-            usize::try_from(u32::from_be_bytes(buf))?
-        };
-
-        let mut buf = vec![0u8; length];
-        self.reader.read_exact(&mut buf)?;
-        visitor.visit_bytes(&buf[..])
+        let length = self.bytes_length()?;
+        let buf = self.octets(length)?;
+        visitor.visit_bytes(&buf)
     }
 
     fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        if let Some(field) = self.field {
-            debug!("struct: {:?}, field: {}", self.containers.front(), field);
-        }
-
-        let length = if self.is_flexible() {
-            self.unsigned_varint()
-                .and_then(|length| usize::try_from(length).map_err(Into::into))
-                .and_then(|length| length.checked_sub(1).ok_or(Error::Overflow))?
-        } else {
-            let mut buf = [0u8; 4];
-
-            self.reader.read_exact(&mut buf)?;
-            usize::try_from(u32::from_be_bytes(buf))?
-        };
-
-        if length > self.message_max_size.unwrap_or(MESSAGE_MAX_SIZE) {
-            return Err(Error::MessageMaxSizeExceeded(length));
-        }
-
-        let mut buf = vec![0u8; length];
-        self.reader.read_exact(&mut buf)?;
+        let length = self.bytes_length()?;
+        let buf = self.octets(length)?;
         visitor.visit_byte_buf(buf)
     }
 
@@ -699,115 +632,70 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
             is_records = self.is_records(),
         );
 
-        if self.is_valid() {
-            if self.field.is_some_and(|field| field == "tag_buffer") {
-                if self.is_flexible() {
-                    self.length = None;
-                    visitor.visit_some(self)
-                } else {
-                    visitor.visit_none()
-                }
-            } else if self.is_records() {
-                let length = if self.is_flexible() {
-                    self.unsigned_varint()
-                        .and_then(|length| length.checked_sub(1).ok_or(Error::Overflow))?
-                } else {
-                    let mut buf = [0u8; 4];
-                    self.reader.read_exact(&mut buf)?;
+        if !self.is_valid() {
+            self.length = None;
+            return visitor.visit_none();
+        }
 
-                    u32::from_be_bytes(buf)
-                };
-
-                debug!(length);
-
-                if length == 0 {
-                    visitor.visit_none()
-                } else {
-                    self.length = Some(length.try_into()?);
-                    self.in_records = true;
-                    visitor.visit_some(self)
-                }
-            } else if self.is_sequence() {
-                if self.is_flexible() {
-                    self.unsigned_varint().and_then(|length| {
-                        if length == 0 {
-                            self.length = None;
-                            visitor.visit_none()
-                        } else {
-                            self.length = Some((length - 1).try_into()?);
-                            visitor.visit_some(self)
-                        }
-                    })
-                } else {
-                    let mut buf = [0u8; 4];
-                    self.reader.read_exact(&mut buf)?;
-
-                    let length = i32::from_be_bytes(buf);
-                    debug!(length);
-
-                    if length == -1 {
-                        self.length = None;
-                        visitor.visit_none()
-                    } else {
-                        self.length = Some(length.try_into()?);
-                        visitor.visit_some(self)
-                    }
-                }
-            } else if self.is_string() {
-                if self.is_flexible() {
-                    self.unsigned_varint().and_then(|length| {
-                        if length == 0 {
-                            self.length = None;
-                            visitor.visit_none()
-                        } else {
-                            self.length = Some((length - 1).try_into()?);
-                            visitor.visit_some(self)
-                        }
-                    })
-                } else {
-                    let mut buf = [0u8; 2];
-                    self.reader.read_exact(&mut buf)?;
-
-                    let length = i16::from_be_bytes(buf);
-                    debug!(length);
-
-                    if length == -1 {
-                        self.length = None;
-                        visitor.visit_none()
-                    } else {
-                        self.length = Some(length.try_into()?);
-                        visitor.visit_some(self)
-                    }
-                }
-            } else if self.is_nullable() && self.is_structure() {
-                let mut buf = [0u8; 1];
-                self.reader.read_exact(&mut buf)?;
-
-                if (buf[0] as i8) < 0 {
-                    visitor.visit_none()
-                } else {
-                    self.length = None;
-                    visitor.visit_some(self)
-                }
-            } else {
+        if self.field == Some("tag_buffer") {
+            return if self.is_flexible() {
                 self.length = None;
                 visitor.visit_some(self)
-            }
-        } else {
-            self.length = None;
-            visitor.visit_none()
+            } else {
+                visitor.visit_none()
+            };
         }
+
+        if self.is_records() {
+            let length = if self.is_flexible() {
+                self.compact_length()?
+            } else {
+                u32::from_be_bytes(self.fixed()?)
+            };
+            debug!(length);
+
+            if length == 0 {
+                return visitor.visit_none();
+            }
+
+            self.length = Some(usize::try_from(length)?);
+            self.in_records = true;
+            return visitor.visit_some(self);
+        }
+
+        let width = if self.is_sequence() {
+            Some(Width::Long)
+        } else if self.is_string() {
+            Some(Width::Short)
+        } else {
+            None
+        };
+
+        if let Some(width) = width {
+            self.length = self.nullable_length(width)?;
+            return if self.length.is_some() {
+                visitor.visit_some(self)
+            } else {
+                visitor.visit_none()
+            };
+        }
+
+        if self.is_nullable() && self.is_structure() {
+            let [presence] = self.fixed()?;
+            if presence.cast_signed() < 0 {
+                return visitor.visit_none();
+            }
+        }
+
+        self.length = None;
+        visitor.visit_some(self)
     }
 
     fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        debug!(
-            visitor = type_name_of_val(&visitor),
-            type_name = type_name::<V::Value>(),
-        );
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_unit_struct<V>(
@@ -818,15 +706,7 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        if let Some(field) = self.field {
-            debug!(r#struct = ?self.containers.front(), field);
-        }
-
-        debug!(name, visitor = type_name_of_val(&visitor));
-        Err(Error::UnexpectedType(format!(
-            "{name}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(name))
     }
 
     fn deserialize_newtype_struct<V>(
@@ -837,11 +717,6 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        if let Some(field) = self.field {
-            debug!(r#struct = ?self.containers.front(), field);
-        }
-
-        debug!(name, visitor = type_name_of_val(&visitor));
         visitor.visit_newtype_struct(self)
     }
 
@@ -849,58 +724,35 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
+        self.in_seq_of_primitive = self.is_seq_of_primitive();
         debug!(
-            visitor = type_name::<V>(),
-            type_name = type_name::<V::Value>(),
+            field = self.field_name(),
             length = self.length,
-            meta_field = self.meta.field.is_some(),
-            is_seq_of_primitive = self.meta.field.is_some_and(|field| field
-                .kind
-                .kind_of_sequence()
-                .is_some_and(|seq| seq.is_primitive())),
-            is_records = self.is_records(),
+            in_seq_of_primitive = self.in_seq_of_primitive,
+            in_records = self.in_records,
         );
 
-        self.in_seq_of_primitive = self.meta.field.is_some_and(|field| {
-            field
-                .kind
-                .kind_of_sequence()
-                .is_some_and(|seq| seq.is_primitive())
-        });
+        let length = self.length.take();
 
-        match self.length.take() {
+        let outcome = match length {
             Some(size_in_bytes) if self.in_records => {
-                debug!(size_in_bytes);
-
-                if size_in_bytes > self.message_max_size.unwrap_or(MESSAGE_MAX_SIZE) {
-                    return Err(Error::MessageMaxSizeExceeded(size_in_bytes));
-                }
-
-                let mut buf = vec![0u8; size_in_bytes];
-                self.reader.read_exact(&mut buf)?;
-                let outcome = visitor.visit_seq(Batch::new(Bytes::from(buf)));
-                self.in_seq_of_primitive = false;
+                let encoded = Bytes::from(self.octets(size_in_bytes)?);
+                let outcome = visitor.visit_seq(Batch::new(encoded));
                 self.in_records = false;
                 outcome
             }
 
-            otherwise => {
-                let outcome = visitor.visit_seq(Seq::new(self, otherwise));
-                self.in_seq_of_primitive = false;
-                outcome
-            }
-        }
+            elements => visitor.visit_seq(Seq::new(self, elements)),
+        };
+
+        self.in_seq_of_primitive = false;
+        outcome
     }
 
     fn deserialize_tuple<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        if let Some(field) = self.field {
-            debug!(r#struct = ?self.containers.front(), field);
-        }
-
-        debug!(len, visitor = type_name_of_val(&visitor));
         visitor.visit_seq(Seq::new(self, Some(len)))
     }
 
@@ -913,19 +765,14 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        debug!(name, len, visitor = type_name_of_val(&visitor));
-        Err(Error::UnexpectedType(format!(
-            "{name}:{len}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(format!("{name}:{len}")))
     }
 
     fn deserialize_map<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        debug!(visitor = type_name_of_val(&visitor));
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_struct<V>(
@@ -938,52 +785,33 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
         V: Visitor<'de>,
     {
         debug!(r#struct = name, ?fields);
-
         self.containers
             .push_front(Container::Struct { name, fields });
 
-        let outcome = if let Some(mm) = self.meta.message {
-            if let Some((_, fm)) = self
-                .meta
-                .structures
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .find(|(found, _)| name == *found)
-            {
-                debug!(r#struct = name);
+        let outcome = match (self.meta.message, self.structure(name)) {
+            (None, _) => visitor.visit_seq(Struct::new(self, name, fields)),
 
-                _ = self.meta.field.replace(*fm);
-                self.meta.parse.push_front(fm.fields.into());
-                let outcome = visitor.visit_seq(Struct::new(self, name, fields));
-                _ = self.meta.parse.pop_front();
-                _ = self.meta.field.take();
+            (Some(_), Some(structure)) => {
+                self.meta.field = Some(structure);
+                let outcome = self.nested(structure.fields.into(), name, fields, visitor);
+                self.meta.field = None;
                 outcome
-            } else if name.ends_with("Request") || name.ends_with("Response") {
-                self.meta.parse.push_front(mm.fields.into());
-                let outcome = visitor.visit_seq(Struct::new(self, name, fields));
-                _ = self.meta.parse.pop_front();
-                outcome
-            } else {
-                if !["Frame", "HeaderMezzanine"].contains(&name) {
+            }
+
+            (Some(message), None) if name.ends_with("Request") || name.ends_with("Response") => {
+                self.nested(message.fields.into(), name, fields, visitor)
+            }
+
+            (Some(_), None) => {
+                if !is_envelope(name) {
                     warn!("deserialize_struct, no field meta for struct, name: {name}");
                 }
-                _ = self.meta.field.take();
-                self.meta.parse.push_front(FieldLookup(&[]));
-                let outcome = visitor.visit_seq(Struct::new(self, name, fields));
-                _ = self.meta.parse.pop_front();
-                outcome
+                self.meta.field = None;
+                self.nested(FieldLookup::default(), name, fields, visitor)
             }
-        } else {
-            if !["Frame", "HeaderMezzanine"].contains(&name) {
-                debug!("deserialize_struct, no message meta for struct, name: {name}");
-            }
-
-            visitor.visit_seq(Struct::new(self, name, fields))
         };
 
         _ = self.containers.pop_front();
-
         outcome
     }
 
@@ -996,13 +824,9 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        debug!(r#enum = name);
-
         self.containers
             .push_front(Container::Enum { name, variants });
-
         let outcome = visitor.visit_enum(Enum::new(self, name));
-
         _ = self.containers.pop_front();
         outcome
     }
@@ -1011,46 +835,37 @@ impl<'de> Deserializer<'de> for &mut Decoder<'de> {
     where
         V: Visitor<'de>,
     {
-        debug!(
-            front = ?self.containers.front().map(Container::name),
-            message_name = self.meta.message.map(|message| message.name)
-        );
+        let enumeration = match self.containers.front() {
+            Some(&Container::Enum { name, .. }) => Some(name),
+            _ => None,
+        };
 
-        visitor.visit_str(match (self.containers.front(), self.meta.message) {
-            (
-                Some(Container::Enum {
-                    name: "HeaderMezzanine",
-                    ..
-                }),
-                _,
-            ) if self.kind.is_some_and(|kind| kind == Kind::Request) => Ok("Request"),
+        let variant = match (enumeration, self.kind, self.meta.message) {
+            (Some("HeaderMezzanine"), Some(Kind::Request), _) => "Request",
+            (Some("HeaderMezzanine"), Some(Kind::Response), _) => "Response",
+            (Some("Body"), _, Some(message)) => message.name,
+            (_, _, None) => return Err(Error::UnknownContainer),
+            (_, _, Some(message)) => {
+                let container = (self.containers.front(), Some(message));
+                return Err(unexpected_as::<V::Value>(format!("{container:?}")));
+            }
+        };
 
-            (
-                Some(Container::Enum {
-                    name: "HeaderMezzanine",
-                    ..
-                }),
-                _,
-            ) if self.kind.is_some_and(|kind| kind == Kind::Response) => Ok("Response"),
-
-            (Some(Container::Enum { name: "Body", .. }), Some(meta)) => Ok(meta.name),
-
-            (_, None) => Err(Error::UnknownContainer),
-
-            container => Err(Error::UnexpectedType(format!(
-                "{container:?}:{}",
-                type_name::<V::Value>()
-            ))),
-        }?)
+        debug!(variant);
+        visitor.visit_str(variant)
     }
 
     fn deserialize_ignored_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 }
+
+/// The batch header up to and including its length: the base offset, an
+/// `i64`, then the batch length, an `i32` that counts what follows it.
+const BATCH_LENGTH_END: usize = size_of::<i64>() + size_of::<i32>();
 
 struct Batch {
     encoded: Bytes,
@@ -1069,35 +884,22 @@ impl<'de> SeqAccess<'de> for Batch {
     where
         T: DeserializeSeed<'de>,
     {
-        debug!(
-            seed = type_name::<T>(),
-            value = type_name::<T::Value>(),
-            encoded = ?&self.encoded[..]
-        );
-
-        if self.encoded.has_remaining() {
-            let base_offset = self.encoded.try_get_i64()?;
-            let batch_length = self.encoded.try_get_i32()?;
-            debug!(base_offset, batch_length);
-
-            let mut batch = BytesMut::with_capacity(batch_length as usize);
-            batch.put_i64(base_offset);
-            batch.put_i32(batch_length);
-
-            if (batch_length as usize) > self.encoded.len() {
-                return Err(Error::Overflow);
-            }
-
-            batch.put(self.encoded.split_to(batch_length as usize));
-
-            let decoder = BatchDecoder {
-                encoded: batch.freeze(),
-            };
-
-            seed.deserialize(decoder).map(Some)
-        } else {
-            Ok(None)
+        if !self.encoded.has_remaining() {
+            return Ok(None);
         }
+
+        let mut header = self.encoded.clone();
+        let base_offset = header.try_get_i64()?;
+        let batch_length = header.try_get_i32()?;
+        debug!(base_offset, batch_length);
+
+        let length = usize::try_from(batch_length)
+            .ok()
+            .filter(|&length| length <= header.remaining())
+            .ok_or(Error::Overflow)?;
+
+        let batch = self.encoded.split_to(BATCH_LENGTH_END + length);
+        seed.deserialize(BatchDecoder::new(batch)).map(Some)
     }
 }
 
@@ -1118,133 +920,135 @@ impl<'de> Deserializer<'de> for BatchDecoder {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_bool<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_i8<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_i16<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_i32<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_i64<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_u8<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_u16<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_u32<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_u64<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_f32<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_f64<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_char<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_str<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_string<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_bytes<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        visitor.visit_bytes(&self.encoded[..])
+        let Self { encoded } = self;
+        visitor.visit_bytes(&encoded)
     }
 
     fn deserialize_byte_buf<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        visitor.visit_byte_buf(Vec::from(self.encoded))
+        let Self { encoded } = self;
+        visitor.visit_byte_buf(encoded.into())
     }
 
     fn deserialize_option<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_unit<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_unit_struct<V>(
@@ -1255,10 +1059,7 @@ impl<'de> Deserializer<'de> for BatchDecoder {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(format!(
-            "{name}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(name))
     }
 
     fn deserialize_newtype_struct<V>(
@@ -1269,17 +1070,14 @@ impl<'de> Deserializer<'de> for BatchDecoder {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(format!(
-            "{name}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(name))
     }
 
     fn deserialize_seq<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_tuple<V>(
@@ -1290,10 +1088,7 @@ impl<'de> Deserializer<'de> for BatchDecoder {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(format!(
-            "{len}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(len))
     }
 
     fn deserialize_tuple_struct<V>(
@@ -1305,17 +1100,14 @@ impl<'de> Deserializer<'de> for BatchDecoder {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(format!(
-            "{name}:{len}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(format!("{name}:{len}")))
     }
 
     fn deserialize_map<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_struct<V>(
@@ -1327,10 +1119,7 @@ impl<'de> Deserializer<'de> for BatchDecoder {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(format!(
-            "{name}:{fields:?}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(format!("{name}:{fields:?}")))
     }
 
     fn deserialize_enum<V>(
@@ -1342,24 +1131,21 @@ impl<'de> Deserializer<'de> for BatchDecoder {
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(format!(
-            "{name}:{variants:?}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(format!("{name}:{variants:?}")))
     }
 
     fn deserialize_identifier<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 
     fn deserialize_ignored_any<V>(self, visitor: V) -> std::result::Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(type_name::<V::Value>().into()))
+        Err(unexpected::<V::Value>())
     }
 }
 
@@ -1382,22 +1168,14 @@ impl<'de> SeqAccess<'de> for Seq<'de, '_> {
     where
         T: DeserializeSeed<'de>,
     {
-        debug!(
-            "seq, next seed: {}, length: {:?}",
-            type_name_of_val(&seed),
-            self.length
-        );
-
-        match self.length {
-            Some(0) => Ok(None),
-
-            Some(length) => {
-                _ = self.length.replace(length - 1);
-                seed.deserialize(&mut *self.de).map(Some)
-            }
-
-            None => seed.deserialize(&mut *self.de).map(Some),
+        if let Some(remaining) = self.length.as_mut() {
+            let Some(left) = remaining.checked_sub(1) else {
+                return Ok(None);
+            };
+            *remaining = left;
         }
+
+        seed.deserialize(&mut *self.de).map(Some)
     }
 }
 
@@ -1411,11 +1189,12 @@ struct Struct<'de, 'a> {
 
 impl<'de, 'a> Struct<'de, 'a> {
     fn new(de: &'a mut Decoder<'de>, name: &'static str, fields: &'static [&'static str]) -> Self {
+        let index = 0;
         Self {
             de,
             name,
             fields,
-            index: 0,
+            index,
         }
     }
 }
@@ -1428,25 +1207,23 @@ impl<'de> SeqAccess<'de> for Struct<'de, '_> {
         T: DeserializeSeed<'de>,
     {
         let field = self.fields[self.index];
-        self.de.field = Some(field);
         self.index += 1;
 
-        if let Some(fl) = self.de.meta.parse.front() {
-            self.de.meta.field = fl.field(field);
+        let de = &mut *self.de;
+        de.field = Some(field);
+        if let Some(lookup) = de.meta.parse.front() {
+            de.meta.field = lookup.field(field);
         }
 
         debug!(
-            struct = self.name,
+            r#struct = self.name,
             field,
-            is_flexible = self.de.is_flexible(),
-            type_name = type_name::<T::Value>(),
-            meta_field = self.de.meta.field.is_some(),
-            is_records = self.de.is_records(),
+            type_name = type_name::<T::Value>()
         );
 
-        self.de.path.push_front(field);
-        let outcome = seed.deserialize(&mut *self.de).map(Some);
-        _ = self.de.path.pop_front();
+        de.path.push_front(field);
+        let outcome = seed.deserialize(&mut *de).map(Some);
+        _ = de.path.pop_front();
         outcome
     }
 }
@@ -1471,8 +1248,8 @@ impl<'de> EnumAccess<'de> for Enum<'de, '_> {
     where
         V: DeserializeSeed<'de>,
     {
-        let val = seed.deserialize(&mut *self.de)?;
-        Ok((val, self))
+        seed.deserialize(&mut *self.de)
+            .map(|variant| (variant, self))
     }
 }
 
@@ -1480,25 +1257,21 @@ impl<'de> VariantAccess<'de> for Enum<'de, '_> {
     type Error = Error;
 
     fn unit_variant(self) -> Result<(), Self::Error> {
-        Err(Error::Message(String::from("expecting string")))
+        Err(Error::Message("expecting string".into()))
     }
 
     fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, Self::Error>
     where
         T: DeserializeSeed<'de>,
     {
-        debug!(name = self.name, seed = type_name_of_val(&seed));
-        seed.deserialize(&mut *self.de)
+        seed.deserialize(self.de)
     }
 
     fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        Err(Error::UnexpectedType(format!(
-            "{len}:{}",
-            type_name::<V::Value>()
-        )))
+        Err(unexpected_as::<V::Value>(len))
     }
 
     fn struct_variant<V>(
@@ -1509,12 +1282,8 @@ impl<'de> VariantAccess<'de> for Enum<'de, '_> {
     where
         V: Visitor<'de>,
     {
-        debug!(
-            name = self.name,
-            ?fields,
-            visitor = type_name_of_val(&visitor)
-        );
-        Deserializer::deserialize_struct(self.de, self.name, fields, visitor)
+        let Self { de, name } = self;
+        de.deserialize_struct(name, fields, visitor)
     }
 }
 
@@ -1936,6 +1705,51 @@ mod accepted_forms {
             matches!(error, Error::Overflow),
             "expected Overflow, got {error:?}"
         );
+    }
+
+    /// A batch declaring a negative length is refused.
+    ///
+    /// The length was cast to `usize` and handed to `BytesMut::with_capacity`
+    /// before it was compared with what was left, so `-1` asked for an
+    /// allocation of `usize::MAX` bytes and a produce request carrying it
+    /// panicked the decoder, in a release build too (DEV-809).
+    #[test]
+    fn a_batch_declaring_a_negative_length_is_refused() {
+        let mut batch = Batch::new(Bytes::from_static(&[
+            0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1, 2, 3,
+        ]));
+
+        let error = batch
+            .next_element::<Bytes>()
+            .expect_err("a batch claiming -1 bytes");
+
+        assert!(
+            matches!(error, Error::Overflow),
+            "expected Overflow, got {error:?}"
+        );
+    }
+
+    /// A batch is handed over whole: its base offset, its length, and the
+    /// bytes the length counts, and nothing past them.
+    #[test]
+    fn a_batch_is_handed_over_whole() -> Result<()> {
+        let mut batch = Batch::new(Bytes::from_static(&[
+            0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 2, 7, 8, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0,
+        ]));
+
+        assert_eq!(
+            Some(Bytes::from_static(&[
+                0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 2, 7, 8
+            ])),
+            batch.next_element::<Bytes>()?
+        );
+        assert_eq!(
+            Some(Bytes::from_static(&[0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0])),
+            batch.next_element::<Bytes>()?
+        );
+        assert_eq!(None, batch.next_element::<Bytes>()?);
+
+        Ok(())
     }
 
     /// A records field with nothing left in it is the end of the sequence.
