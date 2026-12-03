@@ -14,9 +14,19 @@
 
 //! Decoding request frames captured from real clients, one benchmark per
 //! frame: an ApiVersions handshake and two produces of a few records each.
+//!
+//! The captured frames are all flexible, so a produce request and a fetch
+//! response of 100 records are also encoded once and decoded on both sides of
+//! the flexible-version switch, which takes a different path through every
+//! length prefix in the decoder.
 
+use bytes::Bytes;
 use criterion::Criterion;
 use criterion::{criterion_group, criterion_main};
+use tansu_sans_io::fetch_response::{FetchableTopicResponse, PartitionData};
+use tansu_sans_io::produce_request::{PartitionProduceData, TopicProduceData};
+use tansu_sans_io::record::{Record, deflated, inflated};
+use tansu_sans_io::{ApiKey as _, Body, FetchResponse, Frame, Header, ProduceRequest};
 
 const API_VERSIONS_REQUEST_V3_000: &str = concat!(
     "0000003400120003000000030010636f6e736f6c652d70726f647563657200126170616368652d6b",
@@ -254,5 +264,95 @@ fn requests(c: &mut Criterion) {
     }
 }
 
-criterion_group!(decoding, requests);
+/// A deflated batch of 100 records of 256 bytes each.
+fn batch() -> deflated::Frame {
+    let records = (0..100).fold(inflated::Batch::builder(), |batch, delta| {
+        batch.record(
+            Record::builder()
+                .offset_delta(delta)
+                .value(Some(Bytes::from_static(&[b'x'; 256]))),
+        )
+    });
+    let batch = records
+        .last_offset_delta(99)
+        .build()
+        .and_then(deflated::Batch::try_from)
+        .expect("batch");
+    deflated::Frame {
+        batches: vec![batch],
+    }
+}
+
+fn produce() -> Body {
+    let partition = PartitionProduceData::default()
+        .index(0)
+        .records(Some(batch()));
+    let topic = TopicProduceData::default()
+        .name(String::from("bench"))
+        .partition_data(Some(vec![partition]));
+    ProduceRequest::default()
+        .transactional_id(None)
+        .acks(1)
+        .timeout_ms(5_000)
+        .topic_data(Some(vec![topic]))
+        .into()
+}
+
+fn fetch(flexible: bool) -> Body {
+    let partition = PartitionData::default()
+        .partition_index(0)
+        .error_code(0)
+        .high_watermark(100)
+        .last_stable_offset(Some(100))
+        .log_start_offset(flexible.then_some(0))
+        .aborted_transactions(Some(Vec::new()))
+        .preferred_read_replica(flexible.then_some(-1))
+        .diverging_epoch(None)
+        .current_leader(None)
+        .snapshot_id(None)
+        .records(Some(batch()));
+    let topic = FetchableTopicResponse::default()
+        .topic(Some(String::from("bench")))
+        .topic_id(None)
+        .partitions(Some(vec![partition]));
+    FetchResponse::default()
+        .throttle_time_ms(Some(0))
+        .error_code(flexible.then_some(0))
+        .session_id(flexible.then_some(0))
+        .node_endpoints(None)
+        .responses(Some(vec![topic]))
+        .into()
+}
+
+/// Times `Frame::request_from_bytes` and `Frame::response_from_bytes` on a
+/// produce request and a fetch response, each encoded before the clock starts.
+fn encoded(c: &mut Criterion) {
+    for (name, api_version) in [("v3", 3), ("v9", 9)] {
+        let header = Header::Request {
+            api_key: ProduceRequest::KEY,
+            api_version,
+            correlation_id: 1,
+            client_id: Some(String::from("bench")),
+        };
+        let frame = Frame::request(header, produce()).expect("produce");
+        _ = c.bench_function(&format!("produce_request/{name}"), |b| {
+            b.iter(|| hidden(Frame::request_from_bytes(hidden(&frame[..])).is_ok()));
+        });
+    }
+
+    for (name, api_version, flexible) in [("v4", 4, false), ("v12", 12, true)] {
+        let header = Header::Response { correlation_id: 1 };
+        let frame = Frame::response(header, fetch(flexible), FetchResponse::KEY, api_version)
+            .expect("fetch");
+        _ = c.bench_function(&format!("fetch_response/{name}"), |b| {
+            b.iter(|| {
+                let decoded =
+                    Frame::response_from_bytes(hidden(&frame[..]), FetchResponse::KEY, api_version);
+                hidden(decoded.is_ok())
+            });
+        });
+    }
+}
+
+criterion_group!(decoding, requests, encoded);
 criterion_main!(decoding);
