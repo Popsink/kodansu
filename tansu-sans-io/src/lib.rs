@@ -124,7 +124,7 @@ pub mod record;
 pub mod resource;
 pub mod ser;
 
-use bytes::{Buf, BufMut, Bytes, BytesMut, TryGetError};
+use bytes::{Buf, Bytes, BytesMut, TryGetError};
 pub use de::Decoder;
 use flate2::read::GzDecoder;
 use primitive::tagged::TagBuffer;
@@ -211,61 +211,61 @@ where
 
 impl MaximumAllocationSize for Bytes {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i32>() + self.len())
+        Ok(self.len() + size_of::<i32>())
     }
 }
 
 impl MaximumAllocationSize for f64 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<f64>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i16 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i16>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i32 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i32>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i64 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i64>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for bool {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<bool>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i8 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i8>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for String {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i16>() + self.len())
+        Ok(self.len() + size_of::<i16>())
     }
 }
 
 impl MaximumAllocationSize for u16 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<u16>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for [u8; 16] {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<u8>() * 16)
+        Ok(size_of_val(self))
     }
 }
 
@@ -274,10 +274,9 @@ where
     T: MaximumAllocationSize,
 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        self.iter()
-            .map(MaximumAllocationSize::maximum_allocation_size)
-            .collect::<Result<Vec<_>>>()
-            .map(|elements| size_of::<i32>() + elements.iter().sum::<usize>())
+        self.iter().try_fold(size_of::<i32>(), |total, element| {
+            element.maximum_allocation_size().map(|size| total + size)
+        })
     }
 }
 
@@ -286,10 +285,10 @@ where
     T: MaximumAllocationSize,
 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        self.as_ref().map_or(
-            Ok(size_of::<i32>()),
-            MaximumAllocationSize::maximum_allocation_size,
-        )
+        match self {
+            Some(present) => present.maximum_allocation_size(),
+            None => Ok(size_of::<i32>()),
+        }
     }
 }
 
@@ -301,32 +300,25 @@ pub struct RootMessageMeta {
 
 impl RootMessageMeta {
     fn new() -> Self {
-        let (requests, responses) = MESSAGE_META.iter().fold(
-            (HashMap::new(), HashMap::new()),
-            |(mut requests, mut responses), (_, meta)| {
-                match meta.message_kind {
-                    MessageKind::Request => {
-                        _ = requests.insert(meta.api_key, *meta);
-                    }
+        let mut root = Self {
+            requests: HashMap::new(),
+            responses: HashMap::new(),
+        };
 
-                    MessageKind::Response => {
-                        _ = responses.insert(meta.api_key, *meta);
-                    }
-                }
-
-                (requests, responses)
-            },
-        );
-
-        Self {
-            requests,
-            responses,
+        for &(_, message) in &MESSAGE_META {
+            let by_api_key = match message.message_kind {
+                MessageKind::Request => &mut root.requests,
+                MessageKind::Response => &mut root.responses,
+            };
+            _ = by_api_key.insert(message.api_key, message);
         }
+
+        root
     }
 
     pub fn messages() -> &'static RootMessageMeta {
-        static MAPPING: OnceLock<RootMessageMeta> = OnceLock::new();
-        MAPPING.get_or_init(RootMessageMeta::new)
+        static ROOT: OnceLock<RootMessageMeta> = OnceLock::new();
+        ROOT.get_or_init(Self::new)
     }
 
     #[must_use]
@@ -581,94 +573,89 @@ pub struct Frame {
 
 impl MaximumAllocationSize for Frame {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(self.size.maximum_allocation_size()?
-            + self.header.maximum_allocation_size()?
-            + self.body.maximum_allocation_size()?)
+        let parts = [
+            self.size.maximum_allocation_size()?,
+            self.header.maximum_allocation_size()?,
+            self.body.maximum_allocation_size()?,
+        ];
+        Ok(parts.iter().sum())
     }
 }
 
+/// Overwrites the placeholder `size` an encoded frame starts with by the
+/// length of everything after it.
 fn fix_length(mut encoded: BytesMut) -> Result<Bytes> {
-    let mut sz = encoded.split_to(size_of::<i32>());
-    sz.clear();
-    sz.put_i32(i32::try_from(encoded.len())?);
-    sz.unsplit(encoded);
-    sz.truncate(sz.len());
-    Ok(sz.freeze())
+    let (size, rest) = encoded
+        .split_first_chunk_mut::<{ size_of::<i32>() }>()
+        .ok_or(Error::Overflow)?;
+    *size = i32::try_from(rest.len())?.to_be_bytes();
+    Ok(encoded.freeze())
 }
 
 impl Frame {
     fn elapsed_millis(start: SystemTime) -> u64 {
-        start
-            .elapsed()
-            .map_or(0, |duration| duration.as_millis() as u64)
+        let Ok(elapsed) = start.elapsed() else {
+            return 0;
+        };
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// A frame of `header` and `body` whose `size` [`fix_length`] fills in
+    /// once the rest is encoded.
+    fn sizeless(header: Header, body: Body) -> Self {
+        Self {
+            size: 0,
+            header,
+            body,
+        }
+    }
+
+    /// Encodes this frame with the encoder `with` builds over a buffer sized
+    /// for it.
+    fn encode(&self, with: impl FnOnce(BytesMut) -> Encoder) -> Result<Bytes> {
+        let mut encoder = with(BytesMut::with_capacity(self.maximum_allocation_size()?));
+        self.serialize(&mut encoder)?;
+        fix_length(encoder.into())
     }
 
     /// serialize an API request into a frame of bytes
     #[instrument(skip_all)]
     pub fn request(header: Header, body: Body) -> Result<Bytes> {
-        let frame = Frame {
-            size: 0,
-            header,
-            body,
-        };
-
-        let mut serializer = Encoder::request(
-            frame
-                .maximum_allocation_size()
-                .map(BytesMut::with_capacity)?,
-        );
-        frame.serialize(&mut serializer)?;
-        fix_length(BytesMut::from(serializer))
+        Self::sizeless(header, body).encode(Encoder::request)
     }
 
     /// deserialize bytes into an API request frame
     #[instrument(skip_all)]
     pub fn request_from_bytes(encoded: impl Buf) -> Result<Frame> {
         let start = SystemTime::now();
-
         let mut reader = encoded.reader();
-        let mut deserializer = Decoder::request(&mut reader);
-        Frame::deserialize(&mut deserializer)
-            .inspect(|frame| debug!(?frame, elapsed_millis = Self::elapsed_millis(start)))
+        let frame = Self::deserialize(&mut Decoder::request(&mut reader))?;
+        debug!(?frame, elapsed_millis = Self::elapsed_millis(start));
+        Ok(frame)
     }
 
     /// serialize an API response into a frame of bytes
     #[instrument(skip(header, body))]
     pub fn response(header: Header, body: Body, api_key: i16, api_version: i16) -> Result<Bytes> {
-        let frame = Frame {
-            size: 0,
-            header,
-            body,
-        };
-
-        let mut encoder = Encoder::response(
-            frame
-                .maximum_allocation_size()
-                .map(BytesMut::with_capacity)?,
-            api_key,
-            api_version,
-        );
-        frame.serialize(&mut encoder)?;
-        fix_length(BytesMut::from(encoder))
+        Self::sizeless(header, body)
+            .encode(|buffer| Encoder::response(buffer, api_key, api_version))
     }
 
     /// deserialize bytes into an API response frame
     #[instrument(skip_all)]
     pub fn response_from_bytes(bytes: impl Buf, api_key: i16, api_version: i16) -> Result<Frame> {
         let start = SystemTime::now();
-
         let mut reader = bytes.reader();
-        let mut deserializer = Decoder::response(&mut reader, api_key, api_version);
-        Frame::deserialize(&mut deserializer)
-            .inspect(|encoded| debug!(elapsed_millis = Self::elapsed_millis(start)))
+        let frame = Self::deserialize(&mut Decoder::response(&mut reader, api_key, api_version))?;
+        debug!(elapsed_millis = Self::elapsed_millis(start));
+        Ok(frame)
     }
 
     /// API request key
     pub fn api_key(&self) -> Result<i16> {
-        if let Header::Request { api_key, .. } = self.header {
-            Ok(api_key)
-        } else {
-            Err(Error::ResponseFrame)
+        match self.header {
+            Header::Request { api_key, .. } => Ok(api_key),
+            Header::Response { .. } => Err(Error::ResponseFrame),
         }
     }
 
@@ -679,28 +666,24 @@ impl Frame {
 
     /// API request version
     pub fn api_version(&self) -> Result<i16> {
-        if let Header::Request { api_version, .. } = self.header {
-            Ok(api_version)
-        } else {
-            Err(Error::ResponseFrame)
+        match self.header {
+            Header::Request { api_version, .. } => Ok(api_version),
+            Header::Response { .. } => Err(Error::ResponseFrame),
         }
     }
 
     /// API request/response correlation ID
     pub fn correlation_id(&self) -> Result<i32> {
-        match self.header {
-            Header::Request { correlation_id, .. } | Header::Response { correlation_id } => {
-                Ok(correlation_id)
-            }
-        }
+        let (Header::Request { correlation_id, .. } | Header::Response { correlation_id }) =
+            self.header;
+        Ok(correlation_id)
     }
 
     /// API request client ID
     pub fn client_id(&self) -> Result<Option<&str>> {
-        if let Header::Request { ref client_id, .. } = self.header {
-            Ok(client_id.as_deref())
-        } else {
-            Err(Error::ResponseFrame)
+        match &self.header {
+            Header::Request { client_id, .. } => Ok(client_id.as_deref()),
+            Header::Response { .. } => Err(Error::ResponseFrame),
         }
     }
 }
@@ -749,22 +732,23 @@ pub struct RequestApiVersion(pub i16);
 
 impl MaximumAllocationSize for Header {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        match self {
+        let fields = match self {
             Self::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-            } => Ok(api_key.maximum_allocation_size()?
-                + api_version.maximum_allocation_size()?
-                + correlation_id.maximum_allocation_size()?
-                + client_id.maximum_allocation_size()?
-                // The header carries a tag buffer too, in a flexible version.
-                + TAG_BUFFER_COUNT_ALLOWANCE),
-            Self::Response { correlation_id } => correlation_id
-                .maximum_allocation_size()
-                .map(|size| size + TAG_BUFFER_COUNT_ALLOWANCE),
-        }
+            } => {
+                api_key.maximum_allocation_size()?
+                    + api_version.maximum_allocation_size()?
+                    + correlation_id.maximum_allocation_size()?
+                    + client_id.maximum_allocation_size()?
+            }
+            Self::Response { correlation_id } => correlation_id.maximum_allocation_size()?,
+        };
+
+        // Either header ends with a tag buffer in a flexible version (#312).
+        Ok(fields + TAG_BUFFER_COUNT_ALLOWANCE)
     }
 }
 
@@ -789,48 +773,49 @@ impl TryFrom<HeaderMezzanine> for Header {
     fn try_from(value: HeaderMezzanine) -> Result<Self, Self::Error> {
         debug!(?value);
 
-        match value {
+        let header = match value {
+            HeaderMezzanine::Response {
+                correlation_id,
+                tag_buffer: _,
+            } => Self::Response { correlation_id },
             HeaderMezzanine::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-                ..
-            } => Ok(Self::Request {
+                tag_buffer: _,
+            } => Self::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-            }),
-
-            HeaderMezzanine::Response { correlation_id, .. } => {
-                Ok(Self::Response { correlation_id })
-            }
-        }
+            },
+        };
+        Ok(header)
     }
 }
 
 impl From<Header> for HeaderMezzanine {
     fn from(value: Header) -> Self {
-        debug!("value: {value:?}");
+        debug!(?value);
 
+        let tag_buffer = Some(TagBuffer(Vec::new()));
         match value {
+            Header::Response { correlation_id } => Self::Response {
+                correlation_id,
+                tag_buffer,
+            },
             Header::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-            } => HeaderMezzanine::Request {
+            } => Self::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-                tag_buffer: Some(TagBuffer([].into())),
-            },
-
-            Header::Response { correlation_id } => HeaderMezzanine::Response {
-                correlation_id,
-                tag_buffer: Some(TagBuffer([].into())),
+                tag_buffer,
             },
         }
     }
