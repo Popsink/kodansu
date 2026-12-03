@@ -130,13 +130,13 @@ use flate2::read::GzDecoder;
 use primitive::tagged::TagBuffer;
 use record::deflated::Frame as RecordBatch;
 pub use ser::Encoder;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     array::TryFromSliceError,
     collections::HashMap,
     env::VarError,
     fmt::{self, Display, Formatter},
-    io::{self, BufRead, Cursor, Read},
+    io::{self, BufRead, Read},
     num,
     process::{ExitCode, Termination},
     str::{self, FromStr},
@@ -834,7 +834,7 @@ macro_rules! error_codes {
                 }
             }
 
-            const fn to_wire(self) -> i16 {
+            const fn wire_code(self) -> i16 {
                 match self {
                     $(Self::$variant => $code,)+
                 }
@@ -1057,13 +1057,13 @@ impl TryFrom<&i16> for ErrorCode {
 
 impl From<ErrorCode> for i16 {
     fn from(value: ErrorCode) -> Self {
-        value.to_wire()
+        value.wire_code()
     }
 }
 
 impl From<&ErrorCode> for i16 {
     fn from(value: &ErrorCode) -> Self {
-        value.to_wire()
+        value.wire_code()
     }
 }
 
@@ -1208,6 +1208,28 @@ pub enum ErrorCode {
     InvalidRegularExpression,
 }
 
+/// Gives a protocol enum both directions of its wire mapping from one table,
+/// as [`ErrorCode`] has, so that what is decoded cannot disagree with what is
+/// encoded.
+macro_rules! wire_codes {
+    ($enum:ident as $int:ty { $($variant:ident = $code:literal,)+ }) => {
+        impl $enum {
+            const fn from_wire(code: $int) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            const fn wire_code(&self) -> $int {
+                match self {
+                    $(Self::$variant => $code,)+
+                }
+            }
+        }
+    };
+}
+
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
 )]
@@ -1218,30 +1240,30 @@ pub enum IsolationLevel {
     ReadCommitted,
 }
 
+wire_codes! {
+    IsolationLevel as i8 {
+        ReadUncommitted = 0,
+        ReadCommitted = 1,
+    }
+}
+
 impl TryFrom<i8> for IsolationLevel {
     type Error = Error;
 
     fn try_from(value: i8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::ReadUncommitted),
-            1 => Ok(Self::ReadCommitted),
-            _ => Err(Error::InvalidIsolationLevel(value)),
-        }
+        Self::from_wire(value).ok_or(Error::InvalidIsolationLevel(value))
     }
 }
 
 impl From<IsolationLevel> for i8 {
     fn from(value: IsolationLevel) -> Self {
-        Self::from(&value)
+        value.wire_code()
     }
 }
 
 impl From<&IsolationLevel> for i8 {
     fn from(value: &IsolationLevel) -> Self {
-        match value {
-            IsolationLevel::ReadUncommitted => 0,
-            IsolationLevel::ReadCommitted => 1,
-        }
+        value.wire_code()
     }
 }
 
@@ -1262,9 +1284,9 @@ impl Ack {
 impl From<Ack> for i16 {
     fn from(value: Ack) -> Self {
         match value {
-            Ack::FullIsr => Ack::FULL_ISR,
             Ack::None => Ack::NONE,
             Ack::Leader => Ack::LEADER,
+            Ack::FullIsr => Ack::FULL_ISR,
         }
     }
 }
@@ -1273,12 +1295,10 @@ impl TryFrom<i16> for Ack {
     type Error = Error;
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        match value {
-            Self::FULL_ISR => Ok(Self::FullIsr),
-            Self::NONE => Ok(Self::None),
-            Self::LEADER => Ok(Self::Leader),
-            _ => Err(Error::InvalidAckValue(value)),
-        }
+        [Self::None, Self::Leader, Self::FullIsr]
+            .into_iter()
+            .find(|&ack| i16::from(ack) == value)
+            .ok_or(Error::InvalidAckValue(value))
     }
 }
 
@@ -1296,10 +1316,10 @@ impl TimestampType {
 
 impl From<i16> for TimestampType {
     fn from(value: i16) -> Self {
-        if value & Self::TIMESTAMP_TYPE_BITMASK == Self::TIMESTAMP_TYPE_BITMASK {
-            Self::LogAppendTime
-        } else {
+        if value & Self::TIMESTAMP_TYPE_BITMASK == 0 {
             Self::CreateTime
+        } else {
+            Self::LogAppendTime
         }
     }
 }
@@ -1307,8 +1327,8 @@ impl From<i16> for TimestampType {
 impl From<TimestampType> for i16 {
     fn from(value: TimestampType) -> Self {
         match value {
-            TimestampType::CreateTime => 0,
             TimestampType::LogAppendTime => TimestampType::TIMESTAMP_TYPE_BITMASK,
+            TimestampType::CreateTime => 0,
         }
     }
 }
@@ -1324,87 +1344,71 @@ pub enum Compression {
     Zstd,
 }
 
+wire_codes! {
+    Compression as i16 {
+        None = 0,
+        Gzip = 1,
+        Snappy = 2,
+        Lz4 = 3,
+        Zstd = 4,
+    }
+}
+
 impl TryFrom<i16> for Compression {
     type Error = Error;
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        match value & 0b111i16 {
-            0 => Ok(Self::None),
-            1 => Ok(Self::Gzip),
-            2 => Ok(Self::Snappy),
-            3 => Ok(Self::Lz4),
-            4 => Ok(Self::Zstd),
-            otherwise => Err(Error::UnknownCompressionType(otherwise)),
-        }
+        let codec = value & 0b111;
+        Self::from_wire(codec).ok_or(Error::UnknownCompressionType(codec))
     }
 }
 
 impl From<Compression> for i16 {
     fn from(value: Compression) -> Self {
-        match value {
-            Compression::None => 0,
-            Compression::Gzip => 1,
-            Compression::Snappy => 2,
-            Compression::Lz4 => 3,
-            Compression::Zstd => 4,
-        }
+        value.wire_code()
     }
+}
+
+/// What snappy-java writes ahead of its framed stream, the form a Java
+/// producer's snappy batches arrive in.
+const XERIAL_MAGIC: &[u8; 8] = b"\x82SNAPPY\0";
+
+/// Decompresses a snappy batch, raw or framed by snappy-java, whose header is
+/// [`XERIAL_MAGIC`], a version and a compatible version, and then the length of
+/// the first block. See
+/// <https://github.com/xerial/snappy-java/tree/master?tab=readme-ov-file#compatibility-notes>.
+fn unsnap(compressed: &[u8]) -> Result<Bytes> {
+    let raw = match compressed.strip_prefix(XERIAL_MAGIC) {
+        None => compressed,
+        Some(mut framed) => {
+            let version = framed.try_get_i32()?;
+            let compatible_version = framed.try_get_i32()?;
+            let block_size = framed.try_get_i32()?;
+            debug!(version, compatible_version, block_size);
+            framed
+        }
+    };
+
+    snap::raw::Decoder::new()
+        .decompress_vec(raw)
+        .map(Bytes::from)
+        .map_err(Into::into)
+        .inspect_err(|err| error!(?err))
 }
 
 impl Compression {
     fn inflator(&self, mut deflated: impl BufRead + 'static) -> Result<Box<dyn Read>> {
-        match self {
-            Compression::None => Ok(Box::new(deflated)),
-            Compression::Gzip => Ok(Box::new(GzDecoder::new(deflated))),
-            Compression::Snappy => {
-                let mut input = vec![];
-                _ = deflated.read_to_end(&mut input)?;
-                debug!(?input);
-
-                let mut decoder = snap::raw::Decoder::new();
-
-                decoder
-                    .decompress_vec(
-                        // https://github.com/xerial/snappy-java/tree/master?tab=readme-ov-file#compatibility-notes
-                        if input.starts_with(b"\x82SNAPPY\0") {
-                            if let (b"\x82SNAPPY\0", remainder) = input.split_at(8) {
-                                let (version, remainder) = remainder.split_at(4);
-                                let version: i32 = version.try_into().map(i32::from_be_bytes)?;
-
-                                let (compatible_version, remainder) = remainder.split_at(4);
-                                let compatible_version: i32 =
-                                    compatible_version.try_into().map(i32::from_be_bytes)?;
-
-                                let (block_size, _) = remainder.split_at(4);
-                                let block_size: i32 =
-                                    block_size.try_into().map(i32::from_be_bytes)?;
-
-                                debug!(version, compatible_version, block_size);
-                            }
-
-                            let skip_header = &input[20..];
-                            debug!(?skip_header);
-                            skip_header
-                        } else {
-                            &input[..]
-                        },
-                    )
-                    .map_err(Into::into)
-                    .map(Bytes::from)
-                    .map(|bytes| bytes.reader())
-                    .map(Box::new)
-                    .map(|boxed| boxed as Box<dyn Read>)
-                    .inspect_err(|err| error!(?err))
+        Ok(match self {
+            Self::None => Box::new(deflated),
+            Self::Gzip => Box::new(GzDecoder::new(deflated)),
+            Self::Snappy => {
+                let mut compressed = Vec::new();
+                _ = deflated.read_to_end(&mut compressed)?;
+                Box::new(unsnap(&compressed)?.reader())
             }
-            Compression::Lz4 => lz4::Decoder::new(deflated)
-                .map(Box::new)
-                .map(|boxed| boxed as Box<dyn Read>)
-                .map_err(Into::into),
-            Compression::Zstd => zstd::stream::read::Decoder::with_buffer(deflated)
-                .map(Box::new)
-                .map(|boxed| boxed as Box<dyn Read>)
-                .map_err(Into::into),
-        }
+            Self::Lz4 => Box::new(lz4::Decoder::new(deflated)?),
+            Self::Zstd => Box::new(zstd::stream::read::Decoder::with_buffer(deflated)?),
+        })
     }
 }
 
@@ -1455,22 +1459,19 @@ impl BatchAttribute {
 
 impl From<BatchAttribute> for i16 {
     fn from(value: BatchAttribute) -> Self {
-        let mut attributes = i16::from(value.compression);
-        attributes |= i16::from(value.timestamp);
+        let flags = [
+            (value.transaction, BatchAttribute::TRANSACTION_BITMASK),
+            (value.control, BatchAttribute::CONTROL_BITMASK),
+            (value.delete_horizon, BatchAttribute::DELETE_HORIZON_BITMASK),
+        ];
+        let codec_and_timestamp = i16::from(value.compression) | i16::from(value.timestamp);
 
-        if value.transaction {
-            attributes |= BatchAttribute::TRANSACTION_BITMASK;
-        }
-
-        if value.control {
-            attributes |= BatchAttribute::CONTROL_BITMASK;
-        }
-
-        if value.delete_horizon {
-            attributes |= BatchAttribute::DELETE_HORIZON_BITMASK;
-        }
-
-        attributes
+        flags
+            .into_iter()
+            .filter(|&(set, _)| set)
+            .fold(codec_and_timestamp, |attributes, (_, mask)| {
+                attributes | mask
+            })
     }
 }
 
@@ -1478,17 +1479,30 @@ impl TryFrom<i16> for BatchAttribute {
     type Error = Error;
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        Compression::try_from(value).map(|compression| {
-            Self::default()
-                .compression(compression)
-                .timestamp(TimestampType::from(value))
-                .transaction(value & Self::TRANSACTION_BITMASK == Self::TRANSACTION_BITMASK)
-                .control(value & Self::CONTROL_BITMASK == Self::CONTROL_BITMASK)
-                .delete_horizon(
-                    value & Self::DELETE_HORIZON_BITMASK == Self::DELETE_HORIZON_BITMASK,
-                )
+        let set = |mask: i16| value & mask == mask;
+
+        Ok(Self {
+            compression: Compression::try_from(value)?,
+            timestamp: TimestampType::from(value),
+            transaction: set(Self::TRANSACTION_BITMASK),
+            control: set(Self::CONTROL_BITMASK),
+            delete_horizon: set(Self::DELETE_HORIZON_BITMASK),
         })
     }
+}
+
+/// Reads a control record's key or value, which no message frames, so there
+/// is no API key or version to read it against.
+fn decode_marker<T: DeserializeOwned>(encoded: Bytes) -> Result<T> {
+    let mut reader = encoded.reader();
+    T::deserialize(&mut Decoder::new(&mut reader))
+}
+
+/// Writes a control record's key or value; see [`decode_marker`].
+fn encode_marker<T: ByteSize + Serialize>(marker: &T) -> Result<Bytes> {
+    let mut encoder = Encoder::new(BytesMut::with_capacity(marker.size_in_bytes()?));
+    marker.serialize(&mut encoder)?;
+    Ok(encoder.into())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -1500,7 +1514,8 @@ pub struct ControlBatch {
 
 impl ByteSize for ControlBatch {
     fn size_in_bytes(&self) -> Result<usize> {
-        Ok(size_of_val(&self.version) + size_of_val(&self.r#type))
+        let Self { version, r#type } = self;
+        Ok(size_of_val(version) + size_of_val(r#type))
     }
 }
 
@@ -1509,11 +1524,11 @@ impl ControlBatch {
     const COMMIT: i16 = 1;
 
     pub fn is_abort(&self) -> bool {
-        self.r#type == Self::ABORT
+        matches!(self.r#type, Self::ABORT)
     }
 
     pub fn is_commit(&self) -> bool {
-        self.r#type == Self::COMMIT
+        matches!(self.r#type, Self::COMMIT)
     }
 
     pub fn version(self, version: i16) -> Self {
@@ -1539,9 +1554,7 @@ impl TryFrom<Bytes> for ControlBatch {
     type Error = Error;
 
     fn try_from(value: Bytes) -> Result<Self, Self::Error> {
-        let mut c = Cursor::new(value);
-        let mut deserializer = Decoder::new(&mut c);
-        Self::deserialize(&mut deserializer)
+        decode_marker(value)
     }
 }
 
@@ -1549,10 +1562,7 @@ impl TryFrom<ControlBatch> for Bytes {
     type Error = Error;
 
     fn try_from(value: ControlBatch) -> Result<Self, Self::Error> {
-        let mut encoder = Encoder::new(BytesMut::with_capacity(value.size_in_bytes()?));
-        value.serialize(&mut encoder)?;
-
-        Ok(Bytes::from(encoder))
+        encode_marker(&value)
     }
 }
 
@@ -1565,7 +1575,11 @@ pub struct EndTransactionMarker {
 
 impl ByteSize for EndTransactionMarker {
     fn size_in_bytes(&self) -> Result<usize> {
-        Ok(size_of_val(&self.version) + size_of_val(&self.coordinator_epoch))
+        let Self {
+            version,
+            coordinator_epoch,
+        } = self;
+        Ok(size_of_val(version) + size_of_val(coordinator_epoch))
     }
 }
 
@@ -1573,9 +1587,7 @@ impl TryFrom<Bytes> for EndTransactionMarker {
     type Error = Error;
 
     fn try_from(value: Bytes) -> Result<Self, Self::Error> {
-        let mut c = Cursor::new(value);
-        let mut deserializer = Decoder::new(&mut c);
-        Self::deserialize(&mut deserializer)
+        decode_marker(value)
     }
 }
 
@@ -1583,9 +1595,7 @@ impl TryFrom<EndTransactionMarker> for Bytes {
     type Error = Error;
 
     fn try_from(value: EndTransactionMarker) -> Result<Self, Self::Error> {
-        let mut encoder = Encoder::new(BytesMut::with_capacity(value.size_in_bytes()?));
-        value.serialize(&mut encoder)?;
-        Ok(Bytes::from(encoder))
+        encode_marker(&value)
     }
 }
 
@@ -1598,23 +1608,23 @@ pub enum EndpointType {
     Controller,
 }
 
+wire_codes! {
+    EndpointType as i8 {
+        Unknown = 0,
+        Broker = 1,
+        Controller = 2,
+    }
+}
+
 impl From<i8> for EndpointType {
     fn from(value: i8) -> Self {
-        match value {
-            1 => Self::Broker,
-            2 => Self::Controller,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<EndpointType> for i8 {
     fn from(value: EndpointType) -> Self {
-        match value {
-            EndpointType::Unknown => 0,
-            EndpointType::Broker => 1,
-            EndpointType::Controller => 2,
-        }
+        value.wire_code()
     }
 }
 
@@ -1625,16 +1635,19 @@ pub enum CoordinatorType {
     Share,
 }
 
+wire_codes! {
+    CoordinatorType as i8 {
+        Group = 0,
+        Transaction = 1,
+        Share = 2,
+    }
+}
+
 impl TryFrom<i8> for CoordinatorType {
     type Error = Error;
 
     fn try_from(value: i8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Group),
-            1 => Ok(Self::Transaction),
-            2 => Ok(Self::Share),
-            otherwise => Err(Error::InvalidCoordinatorType(otherwise)),
-        }
+        Self::from_wire(value).ok_or(Error::InvalidCoordinatorType(value))
     }
 }
 
@@ -1649,52 +1662,38 @@ pub enum ConfigResource {
     Unknown,
 }
 
+wire_codes! {
+    ConfigResource as i8 {
+        Unknown = 0,
+        Topic = 2,
+        Broker = 4,
+        BrokerLogger = 8,
+        ClientMetric = 16,
+        Group = 32,
+    }
+}
+
 impl From<i8> for ConfigResource {
     fn from(value: i8) -> Self {
-        match value {
-            2 => Self::Topic,
-            4 => Self::Broker,
-            8 => Self::BrokerLogger,
-            16 => Self::ClientMetric,
-            32 => Self::Group,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<CoordinatorType> for i8 {
     fn from(value: CoordinatorType) -> Self {
-        match value {
-            CoordinatorType::Group => 0,
-            CoordinatorType::Transaction => 1,
-            CoordinatorType::Share => 2,
-        }
+        value.wire_code()
     }
 }
 
 impl From<ConfigResource> for i8 {
     fn from(value: ConfigResource) -> Self {
-        match value {
-            ConfigResource::Unknown => 0,
-            ConfigResource::Topic => 2,
-            ConfigResource::Broker => 4,
-            ConfigResource::BrokerLogger => 8,
-            ConfigResource::ClientMetric => 16,
-            ConfigResource::Group => 32,
-        }
+        value.wire_code()
     }
 }
 
 impl From<ConfigResource> for i32 {
     fn from(value: ConfigResource) -> Self {
-        match value {
-            ConfigResource::Unknown => 0,
-            ConfigResource::Topic => 2,
-            ConfigResource::Broker => 4,
-            ConfigResource::BrokerLogger => 8,
-            ConfigResource::ClientMetric => 16,
-            ConfigResource::Group => 32,
-        }
+        value.wire_code().into()
     }
 }
 
@@ -1714,37 +1713,30 @@ pub enum ConfigType {
     Password,
 }
 
+wire_codes! {
+    ConfigType as i8 {
+        Unknown = 0,
+        Boolean = 1,
+        String = 2,
+        Int = 3,
+        Short = 4,
+        Long = 5,
+        Double = 6,
+        List = 7,
+        Class = 8,
+        Password = 9,
+    }
+}
+
 impl From<i8> for ConfigType {
     fn from(value: i8) -> Self {
-        match value {
-            1 => Self::Boolean,
-            2 => Self::String,
-            3 => Self::Int,
-            4 => Self::Short,
-            5 => Self::Long,
-            6 => Self::Double,
-            7 => Self::List,
-            8 => Self::Class,
-            9 => Self::Password,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<ConfigType> for i8 {
     fn from(value: ConfigType) -> i8 {
-        match value {
-            ConfigType::Boolean => 1,
-            ConfigType::String => 2,
-            ConfigType::Int => 3,
-            ConfigType::Short => 4,
-            ConfigType::Long => 5,
-            ConfigType::Double => 6,
-            ConfigType::List => 7,
-            ConfigType::Class => 8,
-            ConfigType::Password => 9,
-            ConfigType::Unknown => 0,
-        }
+        value.wire_code()
     }
 }
 
@@ -1762,35 +1754,29 @@ pub enum ConfigSource {
     Unknown,
 }
 
+wire_codes! {
+    ConfigSource as i8 {
+        Unknown = 0,
+        DynamicTopicConfig = 1,
+        DynamicBrokerConfig = 2,
+        DynamicDefaultBrokerConfig = 3,
+        StaticBrokerConfig = 4,
+        DefaultConfig = 5,
+        DynamicBrokerLoggerConfig = 6,
+        DynamicClientMetricsConfig = 7,
+        DynamicGroupConfig = 8,
+    }
+}
+
 impl From<i8> for ConfigSource {
     fn from(value: i8) -> Self {
-        match value {
-            1 => Self::DynamicTopicConfig,
-            2 => Self::DynamicBrokerConfig,
-            3 => Self::DynamicDefaultBrokerConfig,
-            4 => Self::StaticBrokerConfig,
-            5 => Self::DefaultConfig,
-            6 => Self::DynamicBrokerLoggerConfig,
-            7 => Self::DynamicClientMetricsConfig,
-            8 => Self::DynamicGroupConfig,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<ConfigSource> for i8 {
     fn from(value: ConfigSource) -> i8 {
-        match value {
-            ConfigSource::DynamicTopicConfig => 1,
-            ConfigSource::DynamicBrokerConfig => 2,
-            ConfigSource::DynamicDefaultBrokerConfig => 3,
-            ConfigSource::StaticBrokerConfig => 4,
-            ConfigSource::DefaultConfig => 5,
-            ConfigSource::DynamicBrokerLoggerConfig => 6,
-            ConfigSource::DynamicClientMetricsConfig => 7,
-            ConfigSource::DynamicGroupConfig => 8,
-            ConfigSource::Unknown => 0,
-        }
+        value.wire_code()
     }
 }
 
@@ -1802,45 +1788,39 @@ pub enum OpType {
     Subtract,
 }
 
+wire_codes! {
+    OpType as i8 {
+        Set = 0,
+        Delete = 1,
+        Append = 2,
+        Subtract = 3,
+    }
+}
+
 impl TryFrom<i8> for OpType {
     type Error = Error;
 
     fn try_from(value: i8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Set),
-            1 => Ok(Self::Delete),
-            2 => Ok(Self::Append),
-            3 => Ok(Self::Subtract),
-            otherwise => Err(Error::InvalidOpType(otherwise)),
-        }
+        Self::from_wire(value).ok_or(Error::InvalidOpType(value))
     }
 }
 
 impl From<OpType> for i8 {
     fn from(value: OpType) -> Self {
-        match value {
-            OpType::Set => 0,
-            OpType::Delete => 1,
-            OpType::Append => 2,
-            OpType::Subtract => 3,
-        }
+        value.wire_code()
     }
 }
 
 /// convert a Kafka timestamp into system time
 pub fn to_system_time(timestamp: i64) -> Result<SystemTime> {
-    u64::try_from(timestamp)
-        .map(|timestamp| SystemTime::UNIX_EPOCH + Duration::from_millis(timestamp))
-        .map_err(Into::into)
+    let since_epoch = Duration::from_millis(u64::try_from(timestamp)?);
+    Ok(SystemTime::UNIX_EPOCH + since_epoch)
 }
 
 /// convert system time into a kafka timestamp
 pub fn to_timestamp(system_time: &SystemTime) -> Result<i64> {
-    system_time
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(Into::into)
-        .map(|since_epoch| since_epoch.as_millis())
-        .and_then(|since_epoch| i64::try_from(since_epoch).map_err(Into::into))
+    let since_epoch = system_time.duration_since(SystemTime::UNIX_EPOCH)?;
+    i64::try_from(since_epoch.as_millis()).map_err(Into::into)
 }
 
 /// List Offset
@@ -1864,9 +1844,9 @@ impl TryFrom<ListOffset> for i64 {
 
     fn try_from(value: ListOffset) -> Result<Self, Self::Error> {
         match value {
-            ListOffset::Earliest => Ok(ListOffset::EARLIEST_OFFSET),
+            ListOffset::Timestamp(at) => to_timestamp(&at),
             ListOffset::Latest => Ok(ListOffset::LATEST_OFFSET),
-            ListOffset::Timestamp(timestamp) => to_timestamp(&timestamp),
+            ListOffset::Earliest => Ok(ListOffset::EARLIEST_OFFSET),
         }
     }
 }
@@ -1875,11 +1855,11 @@ impl TryFrom<i64> for ListOffset {
     type Error = Error;
 
     fn try_from(value: i64) -> Result<Self, Self::Error> {
-        match value {
-            Self::EARLIEST_OFFSET => Ok(Self::Earliest),
-            Self::LATEST_OFFSET => Ok(Self::Latest),
-            timestamp => to_system_time(timestamp).map(Self::Timestamp),
-        }
+        Ok(match value {
+            Self::LATEST_OFFSET => Self::Latest,
+            Self::EARLIEST_OFFSET => Self::Earliest,
+            millis => Self::Timestamp(to_system_time(millis)?),
+        })
     }
 }
 
@@ -1889,15 +1869,23 @@ pub enum ScramMechanism {
     Scram512,
 }
 
+wire_codes! {
+    ScramMechanism as i8 {
+        Scram256 = 1,
+        Scram512 = 2,
+    }
+}
+
 impl FromStr for ScramMechanism {
     type Err = Error;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-        match s {
-            "SCRAM-SHA-256" => Ok(ScramMechanism::Scram256),
-            "SCRAM-SHA-512" => Ok(ScramMechanism::Scram512),
-            otherwise => Err(Error::ParseScram(otherwise.to_string())),
-        }
+        let mechanism = match s {
+            "SCRAM-SHA-256" => Self::Scram256,
+            "SCRAM-SHA-512" => Self::Scram512,
+            unknown => return Err(Error::ParseScram(unknown.into())),
+        };
+        Ok(mechanism)
     }
 }
 
@@ -1905,29 +1893,19 @@ impl TryFrom<i8> for ScramMechanism {
     type Error = Error;
 
     fn try_from(value: i8) -> std::result::Result<Self, Self::Error> {
-        match value {
-            1 => Ok(ScramMechanism::Scram256),
-            2 => Ok(ScramMechanism::Scram512),
-            otherwise => Err(Error::UnknownScramMechanism(value)),
-        }
+        Self::from_wire(value).ok_or(Error::UnknownScramMechanism(value))
     }
 }
 
 impl From<ScramMechanism> for i32 {
     fn from(value: ScramMechanism) -> Self {
-        match value {
-            ScramMechanism::Scram256 => 1,
-            ScramMechanism::Scram512 => 2,
-        }
+        value.wire_code().into()
     }
 }
 
 impl From<ScramMechanism> for i8 {
     fn from(value: ScramMechanism) -> Self {
-        match value {
-            ScramMechanism::Scram256 => 1,
-            ScramMechanism::Scram512 => 2,
-        }
+        value.wire_code()
     }
 }
 
@@ -1947,65 +1925,50 @@ mod tests {
 
     #[test]
     fn frame_elapsed_millis() {
-        let pause = 6;
-        let now = SystemTime::now();
-        sleep(Duration::from_millis(pause));
-
-        assert!(Frame::elapsed_millis(now) >= pause);
+        let start = SystemTime::now();
+        sleep(Duration::from_millis(6));
+        assert!(Frame::elapsed_millis(start) >= 6);
     }
 
     #[test]
     fn batch_attribute() {
-        assert_eq!(0, i16::from(BatchAttribute::default()));
-        assert_eq!(
-            0,
-            i16::from(BatchAttribute::default().compression(Compression::None))
-        );
-        assert_eq!(
-            1,
-            i16::from(BatchAttribute::default().compression(Compression::Gzip))
-        );
-        assert_eq!(
-            2,
-            i16::from(BatchAttribute::default().compression(Compression::Snappy))
-        );
-        assert_eq!(
-            3,
-            i16::from(BatchAttribute::default().compression(Compression::Lz4))
-        );
-        assert_eq!(
-            4,
-            i16::from(BatchAttribute::default().compression(Compression::Zstd))
-        );
-        assert_eq!(
-            8,
-            i16::from(BatchAttribute::default().timestamp(TimestampType::LogAppendTime))
-        );
-        assert_eq!(16, i16::from(BatchAttribute::default().transaction(true)));
-        assert_eq!(32, i16::from(BatchAttribute::default().control(true)));
-        assert_eq!(
-            64,
-            i16::from(BatchAttribute::default().delete_horizon(true))
-        );
+        let attributes = [
+            (0, BatchAttribute::default()),
+            (0, BatchAttribute::default().compression(Compression::None)),
+            (1, BatchAttribute::default().compression(Compression::Gzip)),
+            (
+                2,
+                BatchAttribute::default().compression(Compression::Snappy),
+            ),
+            (3, BatchAttribute::default().compression(Compression::Lz4)),
+            (4, BatchAttribute::default().compression(Compression::Zstd)),
+            (
+                8,
+                BatchAttribute::default().timestamp(TimestampType::LogAppendTime),
+            ),
+            (16, BatchAttribute::default().transaction(true)),
+            (32, BatchAttribute::default().control(true)),
+            (64, BatchAttribute::default().delete_horizon(true)),
+        ];
+
+        for (encoded, attribute) in attributes {
+            assert_eq!(encoded, i16::from(attribute.clone()));
+            assert_eq!(attribute, BatchAttribute::try_from(encoded).unwrap());
+        }
     }
 
     #[test]
     fn reset_compression() -> Result<()> {
-        let mut attribute: i16 = BatchAttribute::default()
-            .compression(Compression::Gzip)
-            .into();
-
+        let gzip = i16::from(BatchAttribute::default().compression(Compression::Gzip));
         assert_eq!(
             Compression::Gzip,
-            BatchAttribute::try_from(attribute).map(|attribute| attribute.compression)?
+            BatchAttribute::try_from(gzip)?.compression
         );
 
-        attribute = BatchAttribute::try_from(attribute)
-            .map(|attribute| attribute.compression(Compression::None).into())?;
-
+        let reset = i16::from(BatchAttribute::try_from(gzip)?.compression(Compression::None));
         assert_eq!(
             Compression::None,
-            BatchAttribute::try_from(attribute).map(|attribute| attribute.compression)?
+            BatchAttribute::try_from(reset)?.compression
         );
 
         Ok(())
@@ -2026,6 +1989,92 @@ mod tests {
 
         assert_eq!("No error.", ErrorCode::None.to_string());
         Ok(())
+    }
+
+    #[test]
+    fn wire_codes_round_trip() -> Result<()> {
+        for code in i8::MIN..=i8::MAX {
+            if let Ok(level) = IsolationLevel::try_from(code) {
+                assert_eq!(code, i8::from(level));
+            }
+            if let Ok(coordinator) = CoordinatorType::try_from(code) {
+                assert_eq!(code, i8::from(coordinator));
+            }
+            if let Ok(op) = OpType::try_from(code) {
+                assert_eq!(code, i8::from(op));
+            }
+            if let Ok(mechanism) = ScramMechanism::try_from(code) {
+                assert_eq!(code, i8::from(mechanism));
+            }
+        }
+
+        assert_eq!(32, i32::from(ConfigResource::from(32)));
+        assert_eq!(ConfigResource::Unknown, ConfigResource::from(3));
+        assert_eq!(
+            ConfigSource::DynamicBrokerLoggerConfig,
+            ConfigSource::from(6)
+        );
+        assert_eq!(ConfigType::Password, ConfigType::from(9));
+        assert_eq!(EndpointType::Unknown, EndpointType::from(-1));
+        assert_eq!(Ack::FullIsr, Ack::try_from(-1)?);
+        assert!(Ack::try_from(2).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn list_offset() -> Result<()> {
+        assert_eq!(ListOffset::Earliest, ListOffset::try_from(-2)?);
+        assert_eq!(ListOffset::Latest, ListOffset::try_from(-1)?);
+        assert!(ListOffset::try_from(-3).is_err());
+
+        let at = ListOffset::try_from(1_700_000_000_000)?;
+        assert_eq!(1_700_000_000_000, i64::try_from(at)?);
+        Ok(())
+    }
+
+    #[test]
+    fn markers_round_trip() -> Result<()> {
+        let commit = ControlBatch::default().commit();
+        let encoded = Bytes::try_from(commit.clone())?;
+        assert_eq!(&[0, 0, 0, 1][..], &encoded[..]);
+        assert!(ControlBatch::try_from(encoded)?.is_commit());
+
+        let marker = EndTransactionMarker {
+            version: 0,
+            coordinator_epoch: 6,
+        };
+        let encoded = Bytes::try_from(marker.clone())?;
+        assert_eq!(marker, EndTransactionMarker::try_from(encoded)?);
+        Ok(())
+    }
+
+    fn inflate(compression: Compression, deflated: &'static [u8]) -> Result<Vec<u8>> {
+        let mut inflated = Vec::new();
+        _ = compression.inflator(deflated)?.read_to_end(&mut inflated)?;
+        Ok(inflated)
+    }
+
+    #[test]
+    fn snappy_raw_and_xerial_framed() -> Result<()> {
+        let records = b"records, records and records".repeat(4);
+        let block = snap::raw::Encoder::new().compress_vec(&records)?;
+
+        let raw = Vec::leak(block.clone());
+        assert_eq!(records, inflate(Compression::Snappy, raw)?);
+
+        let mut framed = XERIAL_MAGIC.to_vec();
+        framed.extend(1i32.to_be_bytes());
+        framed.extend(1i32.to_be_bytes());
+        framed.extend(i32::try_from(block.len())?.to_be_bytes());
+        framed.extend(block);
+        assert_eq!(records, inflate(Compression::Snappy, Vec::leak(framed))?);
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_xerial_header_is_an_error_not_a_panic() {
+        assert!(inflate(Compression::Snappy, b"\x82SNAPPY\0").is_err());
+        assert!(inflate(Compression::Snappy, b"\x82SNAPPY\0\0\0\0\x01\0\0\0\x01\0\0").is_err());
     }
 }
 
