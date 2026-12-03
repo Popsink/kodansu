@@ -124,19 +124,19 @@ pub mod record;
 pub mod resource;
 pub mod ser;
 
-use bytes::{Buf, BufMut, Bytes, BytesMut, TryGetError};
+use bytes::{Buf, Bytes, BytesMut, TryGetError};
 pub use de::Decoder;
 use flate2::read::GzDecoder;
 use primitive::tagged::TagBuffer;
 use record::deflated::Frame as RecordBatch;
 pub use ser::Encoder;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     array::TryFromSliceError,
     collections::HashMap,
     env::VarError,
     fmt::{self, Display, Formatter},
-    io::{self, BufRead, Cursor, Read},
+    io::{self, BufRead, Read},
     num,
     process::{ExitCode, Termination},
     str::{self, FromStr},
@@ -211,61 +211,61 @@ where
 
 impl MaximumAllocationSize for Bytes {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i32>() + self.len())
+        Ok(self.len() + size_of::<i32>())
     }
 }
 
 impl MaximumAllocationSize for f64 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<f64>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i16 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i16>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i32 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i32>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i64 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i64>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for bool {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<bool>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for i8 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i8>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for String {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<i16>() + self.len())
+        Ok(self.len() + size_of::<i16>())
     }
 }
 
 impl MaximumAllocationSize for u16 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<u16>())
+        Ok(size_of_val(self))
     }
 }
 
 impl MaximumAllocationSize for [u8; 16] {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(size_of::<u8>() * 16)
+        Ok(size_of_val(self))
     }
 }
 
@@ -274,10 +274,9 @@ where
     T: MaximumAllocationSize,
 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        self.iter()
-            .map(MaximumAllocationSize::maximum_allocation_size)
-            .collect::<Result<Vec<_>>>()
-            .map(|elements| size_of::<i32>() + elements.iter().sum::<usize>())
+        self.iter().try_fold(size_of::<i32>(), |total, element| {
+            element.maximum_allocation_size().map(|size| total + size)
+        })
     }
 }
 
@@ -286,10 +285,10 @@ where
     T: MaximumAllocationSize,
 {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        self.as_ref().map_or(
-            Ok(size_of::<i32>()),
-            MaximumAllocationSize::maximum_allocation_size,
-        )
+        match self {
+            Some(present) => present.maximum_allocation_size(),
+            None => Ok(size_of::<i32>()),
+        }
     }
 }
 
@@ -301,32 +300,25 @@ pub struct RootMessageMeta {
 
 impl RootMessageMeta {
     fn new() -> Self {
-        let (requests, responses) = MESSAGE_META.iter().fold(
-            (HashMap::new(), HashMap::new()),
-            |(mut requests, mut responses), (_, meta)| {
-                match meta.message_kind {
-                    MessageKind::Request => {
-                        _ = requests.insert(meta.api_key, *meta);
-                    }
+        let mut root = Self {
+            requests: HashMap::new(),
+            responses: HashMap::new(),
+        };
 
-                    MessageKind::Response => {
-                        _ = responses.insert(meta.api_key, *meta);
-                    }
-                }
-
-                (requests, responses)
-            },
-        );
-
-        Self {
-            requests,
-            responses,
+        for &(_, message) in &MESSAGE_META {
+            let by_api_key = match message.message_kind {
+                MessageKind::Request => &mut root.requests,
+                MessageKind::Response => &mut root.responses,
+            };
+            _ = by_api_key.insert(message.api_key, message);
         }
+
+        root
     }
 
     pub fn messages() -> &'static RootMessageMeta {
-        static MAPPING: OnceLock<RootMessageMeta> = OnceLock::new();
-        MAPPING.get_or_init(RootMessageMeta::new)
+        static ROOT: OnceLock<RootMessageMeta> = OnceLock::new();
+        ROOT.get_or_init(Self::new)
     }
 
     #[must_use]
@@ -420,76 +412,76 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Message(e) => f.write_str(e),
-            e => write!(f, "{e:?}"),
+        if let Self::Message(message) = self {
+            return f.write_str(message);
         }
+        write!(f, "{self:?}")
     }
 }
 
 impl<T> From<PoisonError<T>> for Error {
     fn from(_value: PoisonError<T>) -> Self {
-        Self::Poison
+        Error::Poison
     }
 }
 
 impl serde::ser::Error for Error {
     fn custom<T: Display>(msg: T) -> Self {
-        Error::Message(msg.to_string())
+        Self::Message(format!("{msg}"))
     }
 }
 
 impl serde::de::Error for Error {
     fn custom<T: Display>(msg: T) -> Self {
-        Error::Message(msg.to_string())
+        Self::Message(format!("{msg}"))
     }
 }
 
 impl From<io::Error> for Error {
     fn from(value: io::Error) -> Self {
-        Self::Io(Arc::new(value))
+        Error::Io(value.into())
     }
 }
 
 impl From<TryGetError> for Error {
     fn from(value: TryGetError) -> Self {
-        Self::TryGet(Arc::new(value))
+        Error::TryGet(value.into())
     }
 }
 
 impl From<ParseError> for Error {
     fn from(value: ParseError) -> Self {
-        Self::ParseFilter(Arc::new(value))
+        Error::ParseFilter(value.into())
     }
 }
 
 impl From<str::Utf8Error> for Error {
     fn from(value: str::Utf8Error) -> Self {
-        Self::Utf8(value)
+        Error::Utf8(value)
     }
 }
 
 impl From<string::FromUtf8Error> for Error {
     fn from(value: string::FromUtf8Error) -> Self {
-        Self::FromUtf8(value)
+        Error::FromUtf8(value)
     }
 }
 
 impl From<tansu_model::Error> for Error {
     fn from(value: tansu_model::Error) -> Self {
-        Self::TansuModel(value)
+        Error::TansuModel(value)
     }
 }
 
 impl From<VarError> for Error {
     fn from(value: VarError) -> Self {
-        Self::EnvVar(value)
+        Error::EnvVar(value)
     }
 }
 
 impl From<SystemTimeError> for Error {
     fn from(value: SystemTimeError) -> Self {
-        Self::SystemTime(value)
+        Error::SystemTime(value)
     }
 }
 
@@ -581,94 +573,89 @@ pub struct Frame {
 
 impl MaximumAllocationSize for Frame {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        Ok(self.size.maximum_allocation_size()?
-            + self.header.maximum_allocation_size()?
-            + self.body.maximum_allocation_size()?)
+        let parts = [
+            self.size.maximum_allocation_size()?,
+            self.header.maximum_allocation_size()?,
+            self.body.maximum_allocation_size()?,
+        ];
+        Ok(parts.iter().sum())
     }
 }
 
+/// Overwrites the placeholder `size` an encoded frame starts with by the
+/// length of everything after it.
 fn fix_length(mut encoded: BytesMut) -> Result<Bytes> {
-    let mut sz = encoded.split_to(size_of::<i32>());
-    sz.clear();
-    sz.put_i32(i32::try_from(encoded.len())?);
-    sz.unsplit(encoded);
-    sz.truncate(sz.len());
-    Ok(sz.freeze())
+    let (size, rest) = encoded
+        .split_first_chunk_mut::<{ size_of::<i32>() }>()
+        .ok_or(Error::Overflow)?;
+    *size = i32::try_from(rest.len())?.to_be_bytes();
+    Ok(encoded.freeze())
 }
 
 impl Frame {
     fn elapsed_millis(start: SystemTime) -> u64 {
-        start
-            .elapsed()
-            .map_or(0, |duration| duration.as_millis() as u64)
+        let Ok(elapsed) = start.elapsed() else {
+            return 0;
+        };
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// A frame of `header` and `body` whose `size` [`fix_length`] fills in
+    /// once the rest is encoded.
+    fn sizeless(header: Header, body: Body) -> Self {
+        Self {
+            size: 0,
+            header,
+            body,
+        }
+    }
+
+    /// Encodes this frame with the encoder `with` builds over a buffer sized
+    /// for it.
+    fn encode(&self, with: impl FnOnce(BytesMut) -> Encoder) -> Result<Bytes> {
+        let mut encoder = with(BytesMut::with_capacity(self.maximum_allocation_size()?));
+        self.serialize(&mut encoder)?;
+        fix_length(encoder.into())
     }
 
     /// serialize an API request into a frame of bytes
     #[instrument(skip_all)]
     pub fn request(header: Header, body: Body) -> Result<Bytes> {
-        let frame = Frame {
-            size: 0,
-            header,
-            body,
-        };
-
-        let mut serializer = Encoder::request(
-            frame
-                .maximum_allocation_size()
-                .map(BytesMut::with_capacity)?,
-        );
-        frame.serialize(&mut serializer)?;
-        fix_length(BytesMut::from(serializer))
+        Self::sizeless(header, body).encode(Encoder::request)
     }
 
     /// deserialize bytes into an API request frame
     #[instrument(skip_all)]
     pub fn request_from_bytes(encoded: impl Buf) -> Result<Frame> {
         let start = SystemTime::now();
-
         let mut reader = encoded.reader();
-        let mut deserializer = Decoder::request(&mut reader);
-        Frame::deserialize(&mut deserializer)
-            .inspect(|frame| debug!(?frame, elapsed_millis = Self::elapsed_millis(start)))
+        let frame = Self::deserialize(&mut Decoder::request(&mut reader))?;
+        debug!(?frame, elapsed_millis = Self::elapsed_millis(start));
+        Ok(frame)
     }
 
     /// serialize an API response into a frame of bytes
     #[instrument(skip(header, body))]
     pub fn response(header: Header, body: Body, api_key: i16, api_version: i16) -> Result<Bytes> {
-        let frame = Frame {
-            size: 0,
-            header,
-            body,
-        };
-
-        let mut encoder = Encoder::response(
-            frame
-                .maximum_allocation_size()
-                .map(BytesMut::with_capacity)?,
-            api_key,
-            api_version,
-        );
-        frame.serialize(&mut encoder)?;
-        fix_length(BytesMut::from(encoder))
+        Self::sizeless(header, body)
+            .encode(|buffer| Encoder::response(buffer, api_key, api_version))
     }
 
     /// deserialize bytes into an API response frame
     #[instrument(skip_all)]
     pub fn response_from_bytes(bytes: impl Buf, api_key: i16, api_version: i16) -> Result<Frame> {
         let start = SystemTime::now();
-
         let mut reader = bytes.reader();
-        let mut deserializer = Decoder::response(&mut reader, api_key, api_version);
-        Frame::deserialize(&mut deserializer)
-            .inspect(|encoded| debug!(elapsed_millis = Self::elapsed_millis(start)))
+        let frame = Self::deserialize(&mut Decoder::response(&mut reader, api_key, api_version))?;
+        debug!(elapsed_millis = Self::elapsed_millis(start));
+        Ok(frame)
     }
 
     /// API request key
     pub fn api_key(&self) -> Result<i16> {
-        if let Header::Request { api_key, .. } = self.header {
-            Ok(api_key)
-        } else {
-            Err(Error::ResponseFrame)
+        match self.header {
+            Header::Request { api_key, .. } => Ok(api_key),
+            Header::Response { .. } => Err(Error::ResponseFrame),
         }
     }
 
@@ -679,28 +666,24 @@ impl Frame {
 
     /// API request version
     pub fn api_version(&self) -> Result<i16> {
-        if let Header::Request { api_version, .. } = self.header {
-            Ok(api_version)
-        } else {
-            Err(Error::ResponseFrame)
+        match self.header {
+            Header::Request { api_version, .. } => Ok(api_version),
+            Header::Response { .. } => Err(Error::ResponseFrame),
         }
     }
 
     /// API request/response correlation ID
     pub fn correlation_id(&self) -> Result<i32> {
-        match self.header {
-            Header::Request { correlation_id, .. } | Header::Response { correlation_id } => {
-                Ok(correlation_id)
-            }
-        }
+        let (Header::Request { correlation_id, .. } | Header::Response { correlation_id }) =
+            self.header;
+        Ok(correlation_id)
     }
 
     /// API request client ID
     pub fn client_id(&self) -> Result<Option<&str>> {
-        if let Header::Request { ref client_id, .. } = self.header {
-            Ok(client_id.as_deref())
-        } else {
-            Err(Error::ResponseFrame)
+        match &self.header {
+            Header::Request { client_id, .. } => Ok(client_id.as_deref()),
+            Header::Response { .. } => Err(Error::ResponseFrame),
         }
     }
 }
@@ -749,22 +732,23 @@ pub struct RequestApiVersion(pub i16);
 
 impl MaximumAllocationSize for Header {
     fn maximum_allocation_size(&self) -> Result<usize> {
-        match self {
+        let fields = match self {
             Self::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-            } => Ok(api_key.maximum_allocation_size()?
-                + api_version.maximum_allocation_size()?
-                + correlation_id.maximum_allocation_size()?
-                + client_id.maximum_allocation_size()?
-                // The header carries a tag buffer too, in a flexible version.
-                + TAG_BUFFER_COUNT_ALLOWANCE),
-            Self::Response { correlation_id } => correlation_id
-                .maximum_allocation_size()
-                .map(|size| size + TAG_BUFFER_COUNT_ALLOWANCE),
-        }
+            } => {
+                api_key.maximum_allocation_size()?
+                    + api_version.maximum_allocation_size()?
+                    + correlation_id.maximum_allocation_size()?
+                    + client_id.maximum_allocation_size()?
+            }
+            Self::Response { correlation_id } => correlation_id.maximum_allocation_size()?,
+        };
+
+        // Either header ends with a tag buffer in a flexible version (#312).
+        Ok(fields + TAG_BUFFER_COUNT_ALLOWANCE)
     }
 }
 
@@ -789,59 +773,268 @@ impl TryFrom<HeaderMezzanine> for Header {
     fn try_from(value: HeaderMezzanine) -> Result<Self, Self::Error> {
         debug!(?value);
 
-        match value {
+        let header = match value {
+            HeaderMezzanine::Response {
+                correlation_id,
+                tag_buffer: _,
+            } => Self::Response { correlation_id },
             HeaderMezzanine::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-                ..
-            } => Ok(Self::Request {
+                tag_buffer: _,
+            } => Self::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-            }),
-
-            HeaderMezzanine::Response { correlation_id, .. } => {
-                Ok(Self::Response { correlation_id })
-            }
-        }
+            },
+        };
+        Ok(header)
     }
 }
 
 impl From<Header> for HeaderMezzanine {
     fn from(value: Header) -> Self {
-        debug!("value: {value:?}");
+        debug!(?value);
 
+        let tag_buffer = Some(TagBuffer(Vec::new()));
         match value {
+            Header::Response { correlation_id } => Self::Response {
+                correlation_id,
+                tag_buffer,
+            },
             Header::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-            } => HeaderMezzanine::Request {
+            } => Self::Request {
                 api_key,
                 api_version,
                 correlation_id,
                 client_id,
-                tag_buffer: Some(TagBuffer([].into())),
-            },
-
-            Header::Response { correlation_id } => HeaderMezzanine::Response {
-                correlation_id,
-                tag_buffer: Some(TagBuffer([].into())),
+                tag_buffer,
             },
         }
     }
 }
 
+/// Gives [`ErrorCode`] its wire code and Kafka's message for it, from one
+/// table: a code Kafka adds is one line here, not an arm in each of three
+/// matches that can drift apart.
+macro_rules! error_codes {
+    ($($variant:ident = $code:literal => $message:literal,)+) => {
+        impl ErrorCode {
+            const fn from_wire(code: i16) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            const fn wire_code(self) -> i16 {
+                match self {
+                    $(Self::$variant => $code,)+
+                }
+            }
+
+            const fn message(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $message,)+
+                }
+            }
+        }
+    };
+}
+
+error_codes! {
+    UnknownServerError = -1 => "The server experienced an unexpected error when processing the \
+        request.",
+    None = 0 => "No error.",
+    OffsetOutOfRange = 1 => "The requested offset is not within the range of offsets maintained \
+        by the server.",
+    CorruptMessage = 2 => "This message has failed its CRC checksum, exceeds the valid size, has \
+        a null key for a compacted topic, or is otherwise corrupt.",
+    UnknownTopicOrPartition = 3 => "This server does not host this topic-partition.",
+    InvalidFetchSize = 4 => "The requested fetch size is invalid.",
+    LeaderNotAvailable = 5 => "There is no leader for this topic-partition as we are in the \
+        middle of a leadership election.",
+    NotLeaderOrFollower = 6 => "For requests intended only for the leader, this error indicates \
+        that the broker is not the current leader. For requests intended for any replica, this \
+        error indicates that the broker is not a replica of the topic partition.",
+    RequestTimedOut = 7 => "The request timed out.",
+    BrokerNotAvailable = 8 => "The broker is not available.",
+    ReplicaNotAvailable = 9 => "The replica is not available for the requested topic-partition. \
+        Produce/Fetch requests and other requests intended only for the leader or follower return \
+        NOT_LEADER_OR_FOLLOWER if the broker is not a replica of the topic-partition.",
+    MessageTooLarge = 10 => "The request included a message larger than the max message size the \
+        server will accept.",
+    StaleControllerEpoch = 11 => "The controller moved to another broker.",
+    OffsetMetadataTooLarge = 12 => "The metadata field of the offset request was too large.",
+    NetworkException = 13 => "The server disconnected before a response was received.",
+    CoordinatorLoadInProgress = 14 => "The coordinator is loading and hence can't process \
+        requests.",
+    CoordinatorNotAvailable = 15 => "The coordinator is not available.",
+    NotCoordinator = 16 => "This is not the correct coordinator.",
+    InvalidTopicException = 17 => "The request attempted to perform an operation on an invalid \
+        topic.",
+    RecordListTooLarge = 18 => "The request included message batch larger than the configured \
+        segment size on the server.",
+    NotEnoughReplicas = 19 => "Messages are rejected since there are fewer in-sync replicas than \
+        required.",
+    NotEnoughReplicasAfterAppend = 20 => "Messages are written to the log, but to fewer in-sync \
+        replicas than required.",
+    InvalidRequiredAcks = 21 => "Produce request specified an invalid value for required acks.",
+    IllegalGeneration = 22 => "Specified group generation id is not valid.",
+    InconsistentGroupProtocol = 23 => "The group member's supported protocols are incompatible \
+        with those of existing members or first group member tried to join with empty protocol \
+        type or empty protocol list.",
+    InvalidGroupId = 24 => "The configured groupId is invalid.",
+    UnknownMemberId = 25 => "The coordinator is not aware of this member.",
+    InvalidSessionTimeout = 26 => "The session timeout is not within the range allowed by the \
+        broker (as configured by group.min.session.timeout.ms and group.max.session.timeout.ms).",
+    RebalanceInProgress = 27 => "The group is rebalancing, so a rejoin is needed.",
+    InvalidCommitOffsetSize = 28 => "The committing offset data size is not valid.",
+    TopicAuthorizationFailed = 29 => "Topic authorization failed.",
+    GroupAuthorizationFailed = 30 => "Group authorization failed.",
+    ClusterAuthorizationFailed = 31 => "Cluster authorization failed.",
+    InvalidTimestamp = 32 => "The timestamp of the message is out of acceptable range.",
+    UnsupportedSaslMechanism = 33 => "The broker does not support the requested SASL mechanism.",
+    IllegalSaslState = 34 => "Request is not valid given the current SASL state.",
+    UnsupportedVersion = 35 => "The version of API is not supported.",
+    TopicAlreadyExists = 36 => "Topic with this name already exists.",
+    InvalidPartitions = 37 => "Number of partitions is below 1.",
+    InvalidReplicationFactor = 38 => "Replication factor is below 1 or larger than the number of \
+        available brokers.",
+    InvalidReplicaAssignment = 39 => "Replica assignment is invalid.",
+    InvalidConfig = 40 => "Configuration is invalid.",
+    NotController = 41 => "This is not the correct controller for this cluster.",
+    InvalidRequest = 42 => "This most likely occurs because of a request being malformed by the \
+        client library or the message was sent to an incompatible broker. See the broker logs for \
+        more details.",
+    UnsupportedForMessageFormat = 43 => "The message format version on the broker does not \
+        support the request.",
+    PolicyViolation = 44 => "Request parameters do not satisfy the configured policy.",
+    OutOfOrderSequenceNumber = 45 => "The broker received an out of order sequence number.",
+    DuplicateSequenceNumber = 46 => "The broker received a duplicate sequence number.",
+    InvalidProducerEpoch = 47 => "Producer attempted to produce with an old epoch.",
+    InvalidTxnState = 48 => "The producer attempted a transactional operation in an invalid state.",
+    InvalidProducerIdMapping = 49 => "The producer attempted to use a producer id which is not \
+        currently assigned to its transactional id.",
+    InvalidTransactionTimeout = 50 => "The transaction timeout is larger than the maximum value \
+        allowed by the broker (as configured by transaction.max.timeout.ms).",
+    ConcurrentTransactions = 51 => "The producer attempted to update a transaction while another \
+        concurrent operation on the same transaction was ongoing.",
+    TransactionCoordinatorFenced = 52 => "Indicates that the transaction coordinator sending a \
+        WriteTxnMarker is no longer the current coordinator for a given producer.",
+    TransactionalIdAuthorizationFailed = 53 => "Transactional Id authorization failed.",
+    SecurityDisabled = 54 => "Security features are disabled.",
+    OperationNotAttempted = 55 => "The broker did not attempt to execute this operation. This may \
+        happen for batched RPCs where some operations in the batch failed, causing the broker to \
+        respond without trying the rest.",
+    KafkaStorageError = 56 => "Disk error when trying to access log file on the disk.",
+    LogDirNotFound = 57 => "The user-specified log directory is not found in the broker config.",
+    SaslAuthenticationFailed = 58 => "SASL Authentication failed.",
+    UnknownProducerId = 59 => "This exception is raised by the broker if it could not locate the \
+        producer metadata associated with the producerId in question. This could happen if, for \
+        instance, the producer's records were deleted because their retention time had elapsed. \
+        Once the last records of the producerId are removed, the producer's metadata is removed \
+        from the broker, and future appends by the producer will return this exception.",
+    ReassignmentInProgress = 60 => "A partition reassignment is in progress.",
+    DelegationTokenAuthDisabled = 61 => "Delegation Token feature is not enabled.",
+    DelegationTokenNotFound = 62 => "Delegation Token is not found on server.",
+    DelegationTokenOwnerMismatch = 63 => "Specified Principal is not valid Owner/Renewer.",
+    DelegationTokenRequestNotAllowed = 64 => "Delegation Token requests are not allowed on \
+        PLAINTEXT/1-way SSL channels and on delegation token authenticated channels.",
+    DelegationTokenAuthorizationFailed = 65 => "Delegation Token authorization failed.",
+    DelegationTokenExpired = 66 => "Delegation Token is expired.",
+    InvalidPrincipalType = 67 => "Supplied principalType is not supported.",
+    NonEmptyGroup = 68 => "The group is not empty.",
+    GroupIdNotFound = 69 => "The group id does not exist.",
+    FetchSessionIdNotFound = 70 => "The fetch session ID was not found.",
+    InvalidFetchSessionEpoch = 71 => "The fetch session epoch is invalid.",
+    ListenerNotFound = 72 => "There is no listener on the leader broker that matches the listener \
+        on which metadata request was processed.",
+    TopicDeletionDisabled = 73 => "Topic deletion is disabled.",
+    FencedLeaderEpoch = 74 => "The leader epoch in the request is older than the epoch on the \
+        broker.",
+    UnknownLeaderEpoch = 75 => "The leader epoch in the request is newer than the epoch on the \
+        broker.",
+    UnsupportedCompressionType = 76 => "The requesting client does not support the compression \
+        type of given partition.",
+    StaleBrokerEpoch = 77 => "Broker epoch has changed.",
+    OffsetNotAvailable = 78 => "The leader high watermark has not caught up from a recent leader \
+        election so the offsets cannot be guaranteed to be monotonically increasing.",
+    MemberIdRequired = 79 => "The group member needs to have a valid member id before actually \
+        entering a consumer group.",
+    PreferredLeaderNotAvailable = 80 => "The preferred leader was not available.",
+    GroupMaxSizeReached = 81 => "The consumer group has reached its max size.",
+    FencedInstanceId = 82 => "The broker rejected this static consumer since another consumer \
+        with the same group.instance.id has registered with a different member.id.",
+    EligibleLeadersNotAvailable = 83 => "Eligible topic partition leaders are not available.",
+    ElectionNotNeeded = 84 => "Leader election not needed for topic partition.",
+    NoReassignmentInProgress = 85 => "No partition reassignment is in progress.",
+    GroupSubscribedToTopic = 86 => "Deleting offsets of a topic is forbidden while the consumer \
+        group is actively subscribed to it.",
+    InvalidRecord = 87 => "This record has failed the validation on broker and hence will be \
+        rejected.",
+    UnstableOffsetCommit = 88 => "There are unstable offsets that need to be cleared.",
+    ThrottlingQuotaExceeded = 89 => "The throttling quota has been exceeded.",
+    ProducerFenced = 90 => "There is a newer producer with the same transactionalId which fences \
+        the current one.",
+    ResourceNotFound = 91 => "A request illegally referred to a resource that does not exist.",
+    DuplicateResource = 92 => "A request illegally referred to the same resource twice.",
+    UnacceptableCredential = 93 => "Requested credential would not meet criteria for \
+        acceptability.",
+    InconsistentVoterSet = 94 => "Indicates that the either the sender or recipient of a \
+        voter-only request is not one of the expected voters",
+    InvalidUpdateVersion = 95 => "The given update version was invalid.",
+    FeatureUpdateFailed = 96 => "Unable to update finalized features due to an unexpected server \
+        error.",
+    PrincipalDeserializationFailure = 97 => "Request principal deserialization failed during \
+        forwarding. This indicates an internal error on the broker cluster security setup.",
+    SnapshotNotFound = 98 => "Requested snapshot was not found",
+    PositionOutOfRange = 99 => "Requested position is not greater than or equal to zero, and less \
+        than the size of the snapshot.",
+    UnknownTopicId = 100 => "This server does not host this topic ID.",
+    DuplicateBrokerRegistration = 101 => "This broker ID is already in use.",
+    BrokerIdNotRegistered = 102 => "The given broker ID was not registered.",
+    InconsistentTopicId = 103 => "The log's topic ID did not match the topic ID in the request",
+    InconsistentClusterId = 104 => "The clusterId in the request does not match that found on the \
+        server",
+    TransactionalIdNotFound = 105 => "The transactionalId could not be found",
+    FetchSessionTopicIdError = 106 => "The fetch session encountered inconsistent topic ID usage",
+    IneligibleReplica = 107 => "The new ISR contains at least one ineligible replica.",
+    NewLeaderElected = 108 => "The AlterPartition request successfully updated the partition \
+        state but the leader has changed.",
+    OffsetMovedToTieredStorage = 109 => "The requested offset is moved to tiered storage.",
+    FencedMemberEpoch = 110 => "The member epoch is fenced by the group coordinator. The member \
+        must abandon all its partitions and rejoin.",
+    UnreleasedInstanceId = 111 => "The instance ID is still used by another member in the \
+        consumer group. That member must leave first.",
+    UnsupportedAssignor = 112 => "The assignor or its version range is not supported by the \
+        consumer group.",
+    StaleMemberEpoch = 113 => "The member epoch is stale. The member must retry after receiving \
+        its updated member epoch via the ConsumerGroupHeartbeat API.",
+    MismatchedEndpointType = 114 => "The request was sent to an endpoint of the wrong type.",
+    UnsupportedEndpointType = 115 => "This endpoint type is not supported yet.",
+    UnknownControllerId = 116 => "This controller ID is not known.",
+    UnknownSubscriptionId = 117 => "Client sent a push telemetry request with an invalid or \
+        outdated subscription ID.",
+    TelemetryTooLarge = 118 => "Client sent a push telemetry request larger than the maximum size \
+        the broker will accept.",
+    InvalidRegistration = 119 => "The controller has considered the broker registration to be \
+        invalid.",
+    InvalidRegularExpression = 128 => "The regular expression is not valid.",
+}
+
 impl Termination for ErrorCode {
     fn report(self) -> ExitCode {
-        if let Self::None = self {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
+        match self {
+            Self::None => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
         }
     }
 }
@@ -850,7 +1043,7 @@ impl TryFrom<i16> for ErrorCode {
     type Error = Error;
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        Self::try_from(&value)
+        Self::from_wire(value).ok_or(Error::UnknownApiErrorCode(value))
     }
 }
 
@@ -858,266 +1051,19 @@ impl TryFrom<&i16> for ErrorCode {
     type Error = Error;
 
     fn try_from(value: &i16) -> Result<Self, Self::Error> {
-        match value {
-            -1 => Ok(Self::UnknownServerError),
-            0 => Ok(Self::None),
-            1 => Ok(Self::OffsetOutOfRange),
-            2 => Ok(Self::CorruptMessage),
-            3 => Ok(Self::UnknownTopicOrPartition),
-            4 => Ok(Self::InvalidFetchSize),
-            5 => Ok(Self::LeaderNotAvailable),
-            6 => Ok(Self::NotLeaderOrFollower),
-            7 => Ok(Self::RequestTimedOut),
-            8 => Ok(Self::BrokerNotAvailable),
-            9 => Ok(Self::ReplicaNotAvailable),
-            10 => Ok(Self::MessageTooLarge),
-            11 => Ok(Self::StaleControllerEpoch),
-            12 => Ok(Self::OffsetMetadataTooLarge),
-            13 => Ok(Self::NetworkException),
-            14 => Ok(Self::CoordinatorLoadInProgress),
-            15 => Ok(Self::CoordinatorNotAvailable),
-            16 => Ok(Self::NotCoordinator),
-            17 => Ok(Self::InvalidTopicException),
-            18 => Ok(Self::RecordListTooLarge),
-            19 => Ok(Self::NotEnoughReplicas),
-            20 => Ok(Self::NotEnoughReplicasAfterAppend),
-            21 => Ok(Self::InvalidRequiredAcks),
-            22 => Ok(Self::IllegalGeneration),
-            23 => Ok(Self::InconsistentGroupProtocol),
-            24 => Ok(Self::InvalidGroupId),
-            25 => Ok(Self::UnknownMemberId),
-            26 => Ok(Self::InvalidSessionTimeout),
-            27 => Ok(Self::RebalanceInProgress),
-            28 => Ok(Self::InvalidCommitOffsetSize),
-            29 => Ok(Self::TopicAuthorizationFailed),
-            30 => Ok(Self::GroupAuthorizationFailed),
-            31 => Ok(Self::ClusterAuthorizationFailed),
-            32 => Ok(Self::InvalidTimestamp),
-            33 => Ok(Self::UnsupportedSaslMechanism),
-            34 => Ok(Self::IllegalSaslState),
-            35 => Ok(Self::UnsupportedVersion),
-            36 => Ok(Self::TopicAlreadyExists),
-            37 => Ok(Self::InvalidPartitions),
-            38 => Ok(Self::InvalidReplicationFactor),
-            39 => Ok(Self::InvalidReplicaAssignment),
-            40 => Ok(Self::InvalidConfig),
-            41 => Ok(Self::NotController),
-            42 => Ok(Self::InvalidRequest),
-            43 => Ok(Self::UnsupportedForMessageFormat),
-            44 => Ok(Self::PolicyViolation),
-            45 => Ok(Self::OutOfOrderSequenceNumber),
-            46 => Ok(Self::DuplicateSequenceNumber),
-            47 => Ok(Self::InvalidProducerEpoch),
-            48 => Ok(Self::InvalidTxnState),
-            49 => Ok(Self::InvalidProducerIdMapping),
-            50 => Ok(Self::InvalidTransactionTimeout),
-            51 => Ok(Self::ConcurrentTransactions),
-            52 => Ok(Self::TransactionCoordinatorFenced),
-            53 => Ok(Self::TransactionalIdAuthorizationFailed),
-            54 => Ok(Self::SecurityDisabled),
-            55 => Ok(Self::OperationNotAttempted),
-            56 => Ok(Self::KafkaStorageError),
-            57 => Ok(Self::LogDirNotFound),
-            58 => Ok(Self::SaslAuthenticationFailed),
-            59 => Ok(Self::UnknownProducerId),
-            60 => Ok(Self::ReassignmentInProgress),
-            61 => Ok(Self::DelegationTokenAuthDisabled),
-            62 => Ok(Self::DelegationTokenNotFound),
-            63 => Ok(Self::DelegationTokenOwnerMismatch),
-            64 => Ok(Self::DelegationTokenRequestNotAllowed),
-            65 => Ok(Self::DelegationTokenAuthorizationFailed),
-            66 => Ok(Self::DelegationTokenExpired),
-            67 => Ok(Self::InvalidPrincipalType),
-            68 => Ok(Self::NonEmptyGroup),
-            69 => Ok(Self::GroupIdNotFound),
-            70 => Ok(Self::FetchSessionIdNotFound),
-            71 => Ok(Self::InvalidFetchSessionEpoch),
-            72 => Ok(Self::ListenerNotFound),
-            73 => Ok(Self::TopicDeletionDisabled),
-            74 => Ok(Self::FencedLeaderEpoch),
-            75 => Ok(Self::UnknownLeaderEpoch),
-            76 => Ok(Self::UnsupportedCompressionType),
-            77 => Ok(Self::StaleBrokerEpoch),
-            78 => Ok(Self::OffsetNotAvailable),
-            79 => Ok(Self::MemberIdRequired),
-            80 => Ok(Self::PreferredLeaderNotAvailable),
-            81 => Ok(Self::GroupMaxSizeReached),
-            82 => Ok(Self::FencedInstanceId),
-            83 => Ok(Self::EligibleLeadersNotAvailable),
-            84 => Ok(Self::ElectionNotNeeded),
-            85 => Ok(Self::NoReassignmentInProgress),
-            86 => Ok(Self::GroupSubscribedToTopic),
-            87 => Ok(Self::InvalidRecord),
-            88 => Ok(Self::UnstableOffsetCommit),
-            89 => Ok(Self::ThrottlingQuotaExceeded),
-            90 => Ok(Self::ProducerFenced),
-            91 => Ok(Self::ResourceNotFound),
-            92 => Ok(Self::DuplicateResource),
-            93 => Ok(Self::UnacceptableCredential),
-            94 => Ok(Self::InconsistentVoterSet),
-            95 => Ok(Self::InvalidUpdateVersion),
-            96 => Ok(Self::FeatureUpdateFailed),
-            97 => Ok(Self::PrincipalDeserializationFailure),
-            98 => Ok(Self::SnapshotNotFound),
-            99 => Ok(Self::PositionOutOfRange),
-            100 => Ok(Self::UnknownTopicId),
-            101 => Ok(Self::DuplicateBrokerRegistration),
-            102 => Ok(Self::BrokerIdNotRegistered),
-            103 => Ok(Self::InconsistentTopicId),
-            104 => Ok(Self::InconsistentClusterId),
-            105 => Ok(Self::TransactionalIdNotFound),
-            106 => Ok(Self::FetchSessionTopicIdError),
-            107 => Ok(Self::IneligibleReplica),
-            108 => Ok(Self::NewLeaderElected),
-            109 => Ok(Self::OffsetMovedToTieredStorage),
-            110 => Ok(Self::FencedMemberEpoch),
-            111 => Ok(Self::UnreleasedInstanceId),
-            112 => Ok(Self::UnsupportedAssignor),
-            113 => Ok(Self::StaleMemberEpoch),
-            114 => Ok(Self::MismatchedEndpointType),
-            115 => Ok(Self::UnsupportedEndpointType),
-            116 => Ok(Self::UnknownControllerId),
-            117 => Ok(Self::UnknownSubscriptionId),
-            118 => Ok(Self::TelemetryTooLarge),
-            119 => Ok(Self::InvalidRegistration),
-            128 => Ok(Self::InvalidRegularExpression),
-            otherwise => Err(Error::UnknownApiErrorCode(*otherwise)),
-        }
+        Self::try_from(*value)
     }
 }
 
 impl From<ErrorCode> for i16 {
     fn from(value: ErrorCode) -> Self {
-        Self::from(&value)
+        value.wire_code()
     }
 }
 
 impl From<&ErrorCode> for i16 {
     fn from(value: &ErrorCode) -> Self {
-        match value {
-            ErrorCode::UnknownServerError => -1,
-            ErrorCode::None => 0,
-            ErrorCode::OffsetOutOfRange => 1,
-            ErrorCode::CorruptMessage => 2,
-            ErrorCode::UnknownTopicOrPartition => 3,
-            ErrorCode::InvalidFetchSize => 4,
-            ErrorCode::LeaderNotAvailable => 5,
-            ErrorCode::NotLeaderOrFollower => 6,
-            ErrorCode::RequestTimedOut => 7,
-            ErrorCode::BrokerNotAvailable => 8,
-            ErrorCode::ReplicaNotAvailable => 9,
-            ErrorCode::MessageTooLarge => 10,
-            ErrorCode::StaleControllerEpoch => 11,
-            ErrorCode::OffsetMetadataTooLarge => 12,
-            ErrorCode::NetworkException => 13,
-            ErrorCode::CoordinatorLoadInProgress => 14,
-            ErrorCode::CoordinatorNotAvailable => 15,
-            ErrorCode::NotCoordinator => 16,
-            ErrorCode::InvalidTopicException => 17,
-            ErrorCode::RecordListTooLarge => 18,
-            ErrorCode::NotEnoughReplicas => 19,
-            ErrorCode::NotEnoughReplicasAfterAppend => 20,
-            ErrorCode::InvalidRequiredAcks => 21,
-            ErrorCode::IllegalGeneration => 22,
-            ErrorCode::InconsistentGroupProtocol => 23,
-            ErrorCode::InvalidGroupId => 24,
-            ErrorCode::UnknownMemberId => 25,
-            ErrorCode::InvalidSessionTimeout => 26,
-            ErrorCode::RebalanceInProgress => 27,
-            ErrorCode::InvalidCommitOffsetSize => 28,
-            ErrorCode::TopicAuthorizationFailed => 29,
-            ErrorCode::GroupAuthorizationFailed => 30,
-            ErrorCode::ClusterAuthorizationFailed => 31,
-            ErrorCode::InvalidTimestamp => 32,
-            ErrorCode::UnsupportedSaslMechanism => 33,
-            ErrorCode::IllegalSaslState => 34,
-            ErrorCode::UnsupportedVersion => 35,
-            ErrorCode::TopicAlreadyExists => 36,
-            ErrorCode::InvalidPartitions => 37,
-            ErrorCode::InvalidReplicationFactor => 38,
-            ErrorCode::InvalidReplicaAssignment => 39,
-            ErrorCode::InvalidConfig => 40,
-            ErrorCode::NotController => 41,
-            ErrorCode::InvalidRequest => 42,
-            ErrorCode::UnsupportedForMessageFormat => 43,
-            ErrorCode::PolicyViolation => 44,
-            ErrorCode::OutOfOrderSequenceNumber => 45,
-            ErrorCode::DuplicateSequenceNumber => 46,
-            ErrorCode::InvalidProducerEpoch => 47,
-            ErrorCode::InvalidTxnState => 48,
-            ErrorCode::InvalidProducerIdMapping => 49,
-            ErrorCode::InvalidTransactionTimeout => 50,
-            ErrorCode::ConcurrentTransactions => 51,
-            ErrorCode::TransactionCoordinatorFenced => 52,
-            ErrorCode::TransactionalIdAuthorizationFailed => 53,
-            ErrorCode::SecurityDisabled => 54,
-            ErrorCode::OperationNotAttempted => 55,
-            ErrorCode::KafkaStorageError => 56,
-            ErrorCode::LogDirNotFound => 57,
-            ErrorCode::SaslAuthenticationFailed => 58,
-            ErrorCode::UnknownProducerId => 59,
-            ErrorCode::ReassignmentInProgress => 60,
-            ErrorCode::DelegationTokenAuthDisabled => 61,
-            ErrorCode::DelegationTokenNotFound => 62,
-            ErrorCode::DelegationTokenOwnerMismatch => 63,
-            ErrorCode::DelegationTokenRequestNotAllowed => 64,
-            ErrorCode::DelegationTokenAuthorizationFailed => 65,
-            ErrorCode::DelegationTokenExpired => 66,
-            ErrorCode::InvalidPrincipalType => 67,
-            ErrorCode::NonEmptyGroup => 68,
-            ErrorCode::GroupIdNotFound => 69,
-            ErrorCode::FetchSessionIdNotFound => 70,
-            ErrorCode::InvalidFetchSessionEpoch => 71,
-            ErrorCode::ListenerNotFound => 72,
-            ErrorCode::TopicDeletionDisabled => 73,
-            ErrorCode::FencedLeaderEpoch => 74,
-            ErrorCode::UnknownLeaderEpoch => 75,
-            ErrorCode::UnsupportedCompressionType => 76,
-            ErrorCode::StaleBrokerEpoch => 77,
-            ErrorCode::OffsetNotAvailable => 78,
-            ErrorCode::MemberIdRequired => 79,
-            ErrorCode::PreferredLeaderNotAvailable => 80,
-            ErrorCode::GroupMaxSizeReached => 81,
-            ErrorCode::FencedInstanceId => 82,
-            ErrorCode::EligibleLeadersNotAvailable => 83,
-            ErrorCode::ElectionNotNeeded => 84,
-            ErrorCode::NoReassignmentInProgress => 85,
-            ErrorCode::GroupSubscribedToTopic => 86,
-            ErrorCode::InvalidRecord => 87,
-            ErrorCode::UnstableOffsetCommit => 88,
-            ErrorCode::ThrottlingQuotaExceeded => 89,
-            ErrorCode::ProducerFenced => 90,
-            ErrorCode::ResourceNotFound => 91,
-            ErrorCode::DuplicateResource => 92,
-            ErrorCode::UnacceptableCredential => 93,
-            ErrorCode::InconsistentVoterSet => 94,
-            ErrorCode::InvalidUpdateVersion => 95,
-            ErrorCode::FeatureUpdateFailed => 96,
-            ErrorCode::PrincipalDeserializationFailure => 97,
-            ErrorCode::SnapshotNotFound => 98,
-            ErrorCode::PositionOutOfRange => 99,
-            ErrorCode::UnknownTopicId => 100,
-            ErrorCode::DuplicateBrokerRegistration => 101,
-            ErrorCode::BrokerIdNotRegistered => 102,
-            ErrorCode::InconsistentTopicId => 103,
-            ErrorCode::InconsistentClusterId => 104,
-            ErrorCode::TransactionalIdNotFound => 105,
-            ErrorCode::FetchSessionTopicIdError => 106,
-            ErrorCode::IneligibleReplica => 107,
-            ErrorCode::NewLeaderElected => 108,
-            ErrorCode::OffsetMovedToTieredStorage => 109,
-            ErrorCode::FencedMemberEpoch => 110,
-            ErrorCode::UnreleasedInstanceId => 111,
-            ErrorCode::UnsupportedAssignor => 112,
-            ErrorCode::StaleMemberEpoch => 113,
-            ErrorCode::MismatchedEndpointType => 114,
-            ErrorCode::UnsupportedEndpointType => 115,
-            ErrorCode::UnknownControllerId => 116,
-            ErrorCode::UnknownSubscriptionId => 117,
-            ErrorCode::TelemetryTooLarge => 118,
-            ErrorCode::InvalidRegistration => 119,
-            ErrorCode::InvalidRegularExpression => 128,
-        }
+        value.wire_code()
     }
 }
 
@@ -1127,359 +1073,7 @@ impl Display for ErrorCode {
     // than by widening the threshold for every function (#625).
     #[allow(clippy::too_many_lines)]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            ErrorCode::UnknownServerError => f.write_str(
-                "The server experienced an unexpected error when processing the request.",
-            ),
-            ErrorCode::None => f.write_str("No error."),
-            ErrorCode::OffsetOutOfRange => f.write_str(
-                "The requested offset is not within the range of offsets maintained by the server.",
-            ),
-            ErrorCode::CorruptMessage => f.write_str(
-                "This message has failed its CRC checksum, exceeds the valid size, has a null key \
-                 for a compacted topic, or is otherwise corrupt.",
-            ),
-            ErrorCode::UnknownTopicOrPartition => {
-                f.write_str("This server does not host this topic-partition.")
-            }
-            ErrorCode::InvalidFetchSize => f.write_str("The requested fetch size is invalid."),
-            ErrorCode::LeaderNotAvailable => f.write_str(
-                "There is no leader for this topic-partition as we are in the middle of a \
-                 leadership election.",
-            ),
-            ErrorCode::NotLeaderOrFollower => f.write_str(
-                "For requests intended only for the leader, this error indicates that the broker \
-                 is not the current leader. For requests intended for any replica, this error \
-                 indicates that the broker is not a replica of the topic partition.",
-            ),
-            ErrorCode::RequestTimedOut => f.write_str("The request timed out."),
-            ErrorCode::BrokerNotAvailable => f.write_str("The broker is not available."),
-            ErrorCode::ReplicaNotAvailable => f.write_str(
-                "The replica is not available for the requested topic-partition. Produce/Fetch \
-                 requests and other requests intended only for the leader or follower return \
-                 NOT_LEADER_OR_FOLLOWER if the broker is not a replica of the topic-partition.",
-            ),
-            ErrorCode::MessageTooLarge => f.write_str(
-                "The request included a message larger than the max message size the server will \
-                 accept.",
-            ),
-            ErrorCode::StaleControllerEpoch => {
-                f.write_str("The controller moved to another broker.")
-            }
-            ErrorCode::OffsetMetadataTooLarge => {
-                f.write_str("The metadata field of the offset request was too large.")
-            }
-            ErrorCode::NetworkException => {
-                f.write_str("The server disconnected before a response was received.")
-            }
-            ErrorCode::CoordinatorLoadInProgress => {
-                f.write_str("The coordinator is loading and hence can't process requests.")
-            }
-            ErrorCode::CoordinatorNotAvailable => f.write_str("The coordinator is not available."),
-            ErrorCode::NotCoordinator => f.write_str("This is not the correct coordinator."),
-            ErrorCode::InvalidTopicException => {
-                f.write_str("The request attempted to perform an operation on an invalid topic.")
-            }
-            ErrorCode::RecordListTooLarge => f.write_str(
-                "The request included message batch larger than the configured segment size on \
-                 the server.",
-            ),
-            ErrorCode::NotEnoughReplicas => f.write_str(
-                "Messages are rejected since there are fewer in-sync replicas than required.",
-            ),
-            ErrorCode::NotEnoughReplicasAfterAppend => f.write_str(
-                "Messages are written to the log, but to fewer in-sync replicas than required.",
-            ),
-            ErrorCode::InvalidRequiredAcks => {
-                f.write_str("Produce request specified an invalid value for required acks.")
-            }
-            ErrorCode::IllegalGeneration => {
-                f.write_str("Specified group generation id is not valid.")
-            }
-            ErrorCode::InconsistentGroupProtocol => f.write_str(
-                "The group member's supported protocols are incompatible with those of existing \
-                 members or first group member tried to join with empty protocol type or empty \
-                 protocol list.",
-            ),
-            ErrorCode::InvalidGroupId => f.write_str("The configured groupId is invalid."),
-            ErrorCode::UnknownMemberId => {
-                f.write_str("The coordinator is not aware of this member.")
-            }
-            ErrorCode::InvalidSessionTimeout => f.write_str(
-                "The session timeout is not within the range allowed by the broker (as configured \
-                 by group.min.session.timeout.ms and group.max.session.timeout.ms).",
-            ),
-            ErrorCode::RebalanceInProgress => {
-                f.write_str("The group is rebalancing, so a rejoin is needed.")
-            }
-            ErrorCode::InvalidCommitOffsetSize => {
-                f.write_str("The committing offset data size is not valid.")
-            }
-            ErrorCode::TopicAuthorizationFailed => f.write_str("Topic authorization failed."),
-            ErrorCode::GroupAuthorizationFailed => f.write_str("Group authorization failed."),
-            ErrorCode::ClusterAuthorizationFailed => f.write_str("Cluster authorization failed."),
-            ErrorCode::InvalidTimestamp => {
-                f.write_str("The timestamp of the message is out of acceptable range.")
-            }
-            ErrorCode::UnsupportedSaslMechanism => {
-                f.write_str("The broker does not support the requested SASL mechanism.")
-            }
-            ErrorCode::IllegalSaslState => {
-                f.write_str("Request is not valid given the current SASL state.")
-            }
-            ErrorCode::UnsupportedVersion => f.write_str("The version of API is not supported."),
-            ErrorCode::TopicAlreadyExists => f.write_str("Topic with this name already exists."),
-            ErrorCode::InvalidPartitions => f.write_str("Number of partitions is below 1."),
-            ErrorCode::InvalidReplicationFactor => f.write_str(
-                "Replication factor is below 1 or larger than the number of available brokers.",
-            ),
-            ErrorCode::InvalidReplicaAssignment => f.write_str("Replica assignment is invalid."),
-            ErrorCode::InvalidConfig => f.write_str("Configuration is invalid."),
-            ErrorCode::NotController => {
-                f.write_str("This is not the correct controller for this cluster.")
-            }
-            ErrorCode::InvalidRequest => f.write_str(
-                "This most likely occurs because of a request being malformed by the client \
-                 library or the message was sent to an incompatible broker. See the broker logs \
-                 for more details.",
-            ),
-            ErrorCode::UnsupportedForMessageFormat => f.write_str(
-                "The message format version on the broker does not support the request.",
-            ),
-            ErrorCode::PolicyViolation => {
-                f.write_str("Request parameters do not satisfy the configured policy.")
-            }
-            ErrorCode::OutOfOrderSequenceNumber => {
-                f.write_str("The broker received an out of order sequence number.")
-            }
-            ErrorCode::DuplicateSequenceNumber => {
-                f.write_str("The broker received a duplicate sequence number.")
-            }
-            ErrorCode::InvalidProducerEpoch => {
-                f.write_str("Producer attempted to produce with an old epoch.")
-            }
-            ErrorCode::InvalidTxnState => {
-                f.write_str("The producer attempted a transactional operation in an invalid state.")
-            }
-            ErrorCode::InvalidProducerIdMapping => f.write_str(
-                "The producer attempted to use a producer id which is not currently assigned to \
-                 its transactional id.",
-            ),
-            ErrorCode::InvalidTransactionTimeout => f.write_str(
-                "The transaction timeout is larger than the maximum value allowed by the broker \
-                 (as configured by transaction.max.timeout.ms).",
-            ),
-            ErrorCode::ConcurrentTransactions => f.write_str(
-                "The producer attempted to update a transaction while another concurrent \
-                 operation on the same transaction was ongoing.",
-            ),
-            ErrorCode::TransactionCoordinatorFenced => f.write_str(
-                "Indicates that the transaction coordinator sending a WriteTxnMarker is no longer \
-                 the current coordinator for a given producer.",
-            ),
-            ErrorCode::TransactionalIdAuthorizationFailed => {
-                f.write_str("Transactional Id authorization failed.")
-            }
-            ErrorCode::SecurityDisabled => f.write_str("Security features are disabled."),
-            ErrorCode::OperationNotAttempted => f.write_str(
-                "The broker did not attempt to execute this operation. This may happen for \
-                 batched RPCs where some operations in the batch failed, causing the broker to \
-                 respond without trying the rest.",
-            ),
-            ErrorCode::KafkaStorageError => {
-                f.write_str("Disk error when trying to access log file on the disk.")
-            }
-            ErrorCode::LogDirNotFound => {
-                f.write_str("The user-specified log directory is not found in the broker config.")
-            }
-            ErrorCode::SaslAuthenticationFailed => f.write_str("SASL Authentication failed."),
-            ErrorCode::UnknownProducerId => f.write_str(
-                "This exception is raised by the broker if it could not locate the producer \
-                 metadata associated with the producerId in question. This could happen if, for \
-                 instance, the producer's records were deleted because their retention time had \
-                 elapsed. Once the last records of the producerId are removed, the producer's \
-                 metadata is removed from the broker, and future appends by the producer will \
-                 return this exception.",
-            ),
-            ErrorCode::ReassignmentInProgress => {
-                f.write_str("A partition reassignment is in progress.")
-            }
-            ErrorCode::DelegationTokenAuthDisabled => {
-                f.write_str("Delegation Token feature is not enabled.")
-            }
-            ErrorCode::DelegationTokenNotFound => {
-                f.write_str("Delegation Token is not found on server.")
-            }
-            ErrorCode::DelegationTokenOwnerMismatch => {
-                f.write_str("Specified Principal is not valid Owner/Renewer.")
-            }
-            ErrorCode::DelegationTokenRequestNotAllowed => f.write_str(
-                "Delegation Token requests are not allowed on PLAINTEXT/1-way SSL channels and on \
-                 delegation token authenticated channels.",
-            ),
-            ErrorCode::DelegationTokenAuthorizationFailed => {
-                f.write_str("Delegation Token authorization failed.")
-            }
-            ErrorCode::DelegationTokenExpired => f.write_str("Delegation Token is expired."),
-            ErrorCode::InvalidPrincipalType => {
-                f.write_str("Supplied principalType is not supported.")
-            }
-            ErrorCode::NonEmptyGroup => f.write_str("The group is not empty."),
-            ErrorCode::GroupIdNotFound => f.write_str("The group id does not exist."),
-            ErrorCode::FetchSessionIdNotFound => f.write_str("The fetch session ID was not found."),
-            ErrorCode::InvalidFetchSessionEpoch => {
-                f.write_str("The fetch session epoch is invalid.")
-            }
-            ErrorCode::ListenerNotFound => f.write_str(
-                "There is no listener on the leader broker that matches the listener on which \
-                 metadata request was processed.",
-            ),
-            ErrorCode::TopicDeletionDisabled => f.write_str("Topic deletion is disabled."),
-            ErrorCode::FencedLeaderEpoch => f.write_str(
-                "The leader epoch in the request is older than the epoch on the broker.",
-            ),
-            ErrorCode::UnknownLeaderEpoch => f.write_str(
-                "The leader epoch in the request is newer than the epoch on the broker.",
-            ),
-            ErrorCode::UnsupportedCompressionType => f.write_str(
-                "The requesting client does not support the compression type of given partition.",
-            ),
-            ErrorCode::StaleBrokerEpoch => f.write_str("Broker epoch has changed."),
-            ErrorCode::OffsetNotAvailable => f.write_str(
-                "The leader high watermark has not caught up from a recent leader election so the \
-                 offsets cannot be guaranteed to be monotonically increasing.",
-            ),
-            ErrorCode::MemberIdRequired => f.write_str(
-                "The group member needs to have a valid member id before actually entering a \
-                 consumer group.",
-            ),
-            ErrorCode::PreferredLeaderNotAvailable => {
-                f.write_str("The preferred leader was not available.")
-            }
-            ErrorCode::GroupMaxSizeReached => {
-                f.write_str("The consumer group has reached its max size.")
-            }
-            ErrorCode::FencedInstanceId => f.write_str(
-                "The broker rejected this static consumer since another consumer with the same \
-                 group.instance.id has registered with a different member.id.",
-            ),
-            ErrorCode::EligibleLeadersNotAvailable => {
-                f.write_str("Eligible topic partition leaders are not available.")
-            }
-            ErrorCode::ElectionNotNeeded => {
-                f.write_str("Leader election not needed for topic partition.")
-            }
-            ErrorCode::NoReassignmentInProgress => {
-                f.write_str("No partition reassignment is in progress.")
-            }
-            ErrorCode::GroupSubscribedToTopic => f.write_str(
-                "Deleting offsets of a topic is forbidden while the consumer group is actively \
-                 subscribed to it.",
-            ),
-            ErrorCode::InvalidRecord => f.write_str(
-                "This record has failed the validation on broker and hence will be rejected.",
-            ),
-            ErrorCode::UnstableOffsetCommit => {
-                f.write_str("There are unstable offsets that need to be cleared.")
-            }
-            ErrorCode::ThrottlingQuotaExceeded => {
-                f.write_str("The throttling quota has been exceeded.")
-            }
-            ErrorCode::ProducerFenced => f.write_str(
-                "There is a newer producer with the same transactionalId which fences the current \
-                 one.",
-            ),
-            ErrorCode::ResourceNotFound => {
-                f.write_str("A request illegally referred to a resource that does not exist.")
-            }
-            ErrorCode::DuplicateResource => {
-                f.write_str("A request illegally referred to the same resource twice.")
-            }
-            ErrorCode::UnacceptableCredential => {
-                f.write_str("Requested credential would not meet criteria for acceptability.")
-            }
-            ErrorCode::InconsistentVoterSet => f.write_str(
-                "Indicates that the either the sender or recipient of a voter-only request is not \
-                 one of the expected voters",
-            ),
-            ErrorCode::InvalidUpdateVersion => f.write_str("The given update version was invalid."),
-            ErrorCode::FeatureUpdateFailed => f.write_str(
-                "Unable to update finalized features due to an unexpected server error.",
-            ),
-            ErrorCode::PrincipalDeserializationFailure => f.write_str(
-                "Request principal deserialization failed during forwarding. This indicates an \
-                 internal error on the broker cluster security setup.",
-            ),
-            ErrorCode::SnapshotNotFound => f.write_str("Requested snapshot was not found"),
-            ErrorCode::PositionOutOfRange => f.write_str(
-                "Requested position is not greater than or equal to zero, and less than the size \
-                 of the snapshot.",
-            ),
-            ErrorCode::UnknownTopicId => f.write_str("This server does not host this topic ID."),
-            ErrorCode::DuplicateBrokerRegistration => {
-                f.write_str("This broker ID is already in use.")
-            }
-            ErrorCode::BrokerIdNotRegistered => {
-                f.write_str("The given broker ID was not registered.")
-            }
-            ErrorCode::InconsistentTopicId => {
-                f.write_str("The log's topic ID did not match the topic ID in the request")
-            }
-            ErrorCode::InconsistentClusterId => {
-                f.write_str("The clusterId in the request does not match that found on the server")
-            }
-            ErrorCode::TransactionalIdNotFound => {
-                f.write_str("The transactionalId could not be found")
-            }
-            ErrorCode::FetchSessionTopicIdError => {
-                f.write_str("The fetch session encountered inconsistent topic ID usage")
-            }
-            ErrorCode::IneligibleReplica => {
-                f.write_str("The new ISR contains at least one ineligible replica.")
-            }
-            ErrorCode::NewLeaderElected => f.write_str(
-                "The AlterPartition request successfully updated the partition state but the \
-                 leader has changed.",
-            ),
-            ErrorCode::OffsetMovedToTieredStorage => {
-                f.write_str("The requested offset is moved to tiered storage.")
-            }
-            ErrorCode::FencedMemberEpoch => f.write_str(
-                "The member epoch is fenced by the group coordinator. The member must abandon all \
-                 its partitions and rejoin.",
-            ),
-            ErrorCode::UnreleasedInstanceId => f.write_str(
-                "The instance ID is still used by another member in the consumer group. That \
-                 member must leave first.",
-            ),
-            ErrorCode::UnsupportedAssignor => f.write_str(
-                "The assignor or its version range is not supported by the consumer group.",
-            ),
-            ErrorCode::StaleMemberEpoch => f.write_str(
-                "The member epoch is stale. The member must retry after receiving its updated \
-                 member epoch via the ConsumerGroupHeartbeat API.",
-            ),
-            ErrorCode::MismatchedEndpointType => {
-                f.write_str("The request was sent to an endpoint of the wrong type.")
-            }
-            ErrorCode::UnsupportedEndpointType => {
-                f.write_str("This endpoint type is not supported yet.")
-            }
-            ErrorCode::UnknownControllerId => f.write_str("This controller ID is not known."),
-            ErrorCode::UnknownSubscriptionId => f.write_str(
-                "Client sent a push telemetry request with an invalid or outdated subscription ID.",
-            ),
-            ErrorCode::TelemetryTooLarge => f.write_str(
-                "Client sent a push telemetry request larger than the maximum size the broker \
-                 will accept.",
-            ),
-            ErrorCode::InvalidRegistration => {
-                f.write_str("The controller has considered the broker registration to be invalid.")
-            }
-            ErrorCode::InvalidRegularExpression => {
-                f.write_str("The regular expression is not valid.")
-            }
-        }
+        f.write_str(self.message())
     }
 }
 
@@ -1614,6 +1208,28 @@ pub enum ErrorCode {
     InvalidRegularExpression,
 }
 
+/// Gives a protocol enum both directions of its wire mapping from one table,
+/// as [`ErrorCode`] has, so that what is decoded cannot disagree with what is
+/// encoded.
+macro_rules! wire_codes {
+    ($enum:ident as $int:ty { $($variant:ident = $code:literal,)+ }) => {
+        impl $enum {
+            const fn from_wire(code: $int) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            const fn wire_code(&self) -> $int {
+                match self {
+                    $(Self::$variant => $code,)+
+                }
+            }
+        }
+    };
+}
+
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
 )]
@@ -1624,30 +1240,30 @@ pub enum IsolationLevel {
     ReadCommitted,
 }
 
+wire_codes! {
+    IsolationLevel as i8 {
+        ReadUncommitted = 0,
+        ReadCommitted = 1,
+    }
+}
+
 impl TryFrom<i8> for IsolationLevel {
     type Error = Error;
 
     fn try_from(value: i8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::ReadUncommitted),
-            1 => Ok(Self::ReadCommitted),
-            _ => Err(Error::InvalidIsolationLevel(value)),
-        }
+        Self::from_wire(value).ok_or(Error::InvalidIsolationLevel(value))
     }
 }
 
 impl From<IsolationLevel> for i8 {
     fn from(value: IsolationLevel) -> Self {
-        Self::from(&value)
+        value.wire_code()
     }
 }
 
 impl From<&IsolationLevel> for i8 {
     fn from(value: &IsolationLevel) -> Self {
-        match value {
-            IsolationLevel::ReadUncommitted => 0,
-            IsolationLevel::ReadCommitted => 1,
-        }
+        value.wire_code()
     }
 }
 
@@ -1668,9 +1284,9 @@ impl Ack {
 impl From<Ack> for i16 {
     fn from(value: Ack) -> Self {
         match value {
-            Ack::FullIsr => Ack::FULL_ISR,
             Ack::None => Ack::NONE,
             Ack::Leader => Ack::LEADER,
+            Ack::FullIsr => Ack::FULL_ISR,
         }
     }
 }
@@ -1679,12 +1295,10 @@ impl TryFrom<i16> for Ack {
     type Error = Error;
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        match value {
-            Self::FULL_ISR => Ok(Self::FullIsr),
-            Self::NONE => Ok(Self::None),
-            Self::LEADER => Ok(Self::Leader),
-            _ => Err(Error::InvalidAckValue(value)),
-        }
+        [Self::None, Self::Leader, Self::FullIsr]
+            .into_iter()
+            .find(|&ack| i16::from(ack) == value)
+            .ok_or(Error::InvalidAckValue(value))
     }
 }
 
@@ -1702,10 +1316,10 @@ impl TimestampType {
 
 impl From<i16> for TimestampType {
     fn from(value: i16) -> Self {
-        if value & Self::TIMESTAMP_TYPE_BITMASK == Self::TIMESTAMP_TYPE_BITMASK {
-            Self::LogAppendTime
-        } else {
+        if value & Self::TIMESTAMP_TYPE_BITMASK == 0 {
             Self::CreateTime
+        } else {
+            Self::LogAppendTime
         }
     }
 }
@@ -1713,8 +1327,8 @@ impl From<i16> for TimestampType {
 impl From<TimestampType> for i16 {
     fn from(value: TimestampType) -> Self {
         match value {
-            TimestampType::CreateTime => 0,
             TimestampType::LogAppendTime => TimestampType::TIMESTAMP_TYPE_BITMASK,
+            TimestampType::CreateTime => 0,
         }
     }
 }
@@ -1730,87 +1344,80 @@ pub enum Compression {
     Zstd,
 }
 
+wire_codes! {
+    Compression as i16 {
+        None = 0,
+        Gzip = 1,
+        Snappy = 2,
+        Lz4 = 3,
+        Zstd = 4,
+    }
+}
+
 impl TryFrom<i16> for Compression {
     type Error = Error;
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        match value & 0b111i16 {
-            0 => Ok(Self::None),
-            1 => Ok(Self::Gzip),
-            2 => Ok(Self::Snappy),
-            3 => Ok(Self::Lz4),
-            4 => Ok(Self::Zstd),
-            otherwise => Err(Error::UnknownCompressionType(otherwise)),
-        }
+        let codec = value & 0b111;
+        Self::from_wire(codec).ok_or(Error::UnknownCompressionType(codec))
     }
 }
 
 impl From<Compression> for i16 {
     fn from(value: Compression) -> Self {
-        match value {
-            Compression::None => 0,
-            Compression::Gzip => 1,
-            Compression::Snappy => 2,
-            Compression::Lz4 => 3,
-            Compression::Zstd => 4,
-        }
+        value.wire_code()
     }
+}
+
+/// What snappy-java writes ahead of its framed stream, the form a Java
+/// producer's snappy batches arrive in.
+const XERIAL_MAGIC: &[u8; 8] = b"\x82SNAPPY\0";
+
+/// Decompresses a snappy batch, raw or framed by snappy-java.
+///
+/// The framing is [`XERIAL_MAGIC`], a version and a compatible version, then
+/// one or more blocks, each a raw snappy block behind its length. snappy-java
+/// cuts a block every 32 KiB of input, so a Java producer's batch larger than
+/// that arrives as several. See
+/// <https://github.com/xerial/snappy-java/tree/master?tab=readme-ov-file#compatibility-notes>.
+fn unsnap(compressed: &[u8]) -> Result<Bytes> {
+    let mut decoder = snap::raw::Decoder::new();
+
+    let Some(mut framed) = compressed.strip_prefix(XERIAL_MAGIC) else {
+        return Ok(decoder.decompress_vec(compressed)?.into());
+    };
+
+    let version = framed.try_get_i32()?;
+    let compatible_version = framed.try_get_i32()?;
+    debug!(version, compatible_version);
+
+    let mut inflated = Vec::new();
+    while framed.has_remaining() {
+        let length = usize::try_from(framed.try_get_i32()?)?;
+        let (block, rest) = framed.split_at_checked(length).ok_or(TryGetError {
+            requested: length,
+            available: framed.len(),
+        })?;
+        inflated.extend(decoder.decompress_vec(block)?);
+        framed = rest;
+    }
+    Ok(inflated.into())
 }
 
 impl Compression {
     fn inflator(&self, mut deflated: impl BufRead + 'static) -> Result<Box<dyn Read>> {
-        match self {
-            Compression::None => Ok(Box::new(deflated)),
-            Compression::Gzip => Ok(Box::new(GzDecoder::new(deflated))),
-            Compression::Snappy => {
-                let mut input = vec![];
-                _ = deflated.read_to_end(&mut input)?;
-                debug!(?input);
-
-                let mut decoder = snap::raw::Decoder::new();
-
-                decoder
-                    .decompress_vec(
-                        // https://github.com/xerial/snappy-java/tree/master?tab=readme-ov-file#compatibility-notes
-                        if input.starts_with(b"\x82SNAPPY\0") {
-                            if let (b"\x82SNAPPY\0", remainder) = input.split_at(8) {
-                                let (version, remainder) = remainder.split_at(4);
-                                let version: i32 = version.try_into().map(i32::from_be_bytes)?;
-
-                                let (compatible_version, remainder) = remainder.split_at(4);
-                                let compatible_version: i32 =
-                                    compatible_version.try_into().map(i32::from_be_bytes)?;
-
-                                let (block_size, _) = remainder.split_at(4);
-                                let block_size: i32 =
-                                    block_size.try_into().map(i32::from_be_bytes)?;
-
-                                debug!(version, compatible_version, block_size);
-                            }
-
-                            let skip_header = &input[20..];
-                            debug!(?skip_header);
-                            skip_header
-                        } else {
-                            &input[..]
-                        },
-                    )
-                    .map_err(Into::into)
-                    .map(Bytes::from)
-                    .map(|bytes| bytes.reader())
-                    .map(Box::new)
-                    .map(|boxed| boxed as Box<dyn Read>)
-                    .inspect_err(|err| error!(?err))
+        Ok(match self {
+            Self::None => Box::new(deflated),
+            Self::Gzip => Box::new(GzDecoder::new(deflated)),
+            Self::Snappy => {
+                let mut compressed = Vec::new();
+                _ = deflated.read_to_end(&mut compressed)?;
+                let inflated = unsnap(&compressed).inspect_err(|err| error!(?err))?;
+                Box::new(inflated.reader())
             }
-            Compression::Lz4 => lz4::Decoder::new(deflated)
-                .map(Box::new)
-                .map(|boxed| boxed as Box<dyn Read>)
-                .map_err(Into::into),
-            Compression::Zstd => zstd::stream::read::Decoder::with_buffer(deflated)
-                .map(Box::new)
-                .map(|boxed| boxed as Box<dyn Read>)
-                .map_err(Into::into),
-        }
+            Self::Lz4 => Box::new(lz4::Decoder::new(deflated)?),
+            Self::Zstd => Box::new(zstd::stream::read::Decoder::with_buffer(deflated)?),
+        })
     }
 }
 
@@ -1861,22 +1468,19 @@ impl BatchAttribute {
 
 impl From<BatchAttribute> for i16 {
     fn from(value: BatchAttribute) -> Self {
-        let mut attributes = i16::from(value.compression);
-        attributes |= i16::from(value.timestamp);
+        let flags = [
+            (value.transaction, BatchAttribute::TRANSACTION_BITMASK),
+            (value.control, BatchAttribute::CONTROL_BITMASK),
+            (value.delete_horizon, BatchAttribute::DELETE_HORIZON_BITMASK),
+        ];
+        let codec_and_timestamp = i16::from(value.compression) | i16::from(value.timestamp);
 
-        if value.transaction {
-            attributes |= BatchAttribute::TRANSACTION_BITMASK;
-        }
-
-        if value.control {
-            attributes |= BatchAttribute::CONTROL_BITMASK;
-        }
-
-        if value.delete_horizon {
-            attributes |= BatchAttribute::DELETE_HORIZON_BITMASK;
-        }
-
-        attributes
+        flags
+            .into_iter()
+            .filter(|&(set, _)| set)
+            .fold(codec_and_timestamp, |attributes, (_, mask)| {
+                attributes | mask
+            })
     }
 }
 
@@ -1884,17 +1488,30 @@ impl TryFrom<i16> for BatchAttribute {
     type Error = Error;
 
     fn try_from(value: i16) -> Result<Self, Self::Error> {
-        Compression::try_from(value).map(|compression| {
-            Self::default()
-                .compression(compression)
-                .timestamp(TimestampType::from(value))
-                .transaction(value & Self::TRANSACTION_BITMASK == Self::TRANSACTION_BITMASK)
-                .control(value & Self::CONTROL_BITMASK == Self::CONTROL_BITMASK)
-                .delete_horizon(
-                    value & Self::DELETE_HORIZON_BITMASK == Self::DELETE_HORIZON_BITMASK,
-                )
+        let set = |mask: i16| value & mask == mask;
+
+        Ok(Self {
+            compression: Compression::try_from(value)?,
+            timestamp: TimestampType::from(value),
+            transaction: set(Self::TRANSACTION_BITMASK),
+            control: set(Self::CONTROL_BITMASK),
+            delete_horizon: set(Self::DELETE_HORIZON_BITMASK),
         })
     }
+}
+
+/// Reads a control record's key or value, which no message frames, so there
+/// is no API key or version to read it against.
+fn decode_marker<T: DeserializeOwned>(encoded: Bytes) -> Result<T> {
+    let mut reader = encoded.reader();
+    T::deserialize(&mut Decoder::new(&mut reader))
+}
+
+/// Writes a control record's key or value; see [`decode_marker`].
+fn encode_marker<T: ByteSize + Serialize>(marker: &T) -> Result<Bytes> {
+    let mut encoder = Encoder::new(BytesMut::with_capacity(marker.size_in_bytes()?));
+    marker.serialize(&mut encoder)?;
+    Ok(encoder.into())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -1906,7 +1523,8 @@ pub struct ControlBatch {
 
 impl ByteSize for ControlBatch {
     fn size_in_bytes(&self) -> Result<usize> {
-        Ok(size_of_val(&self.version) + size_of_val(&self.r#type))
+        let Self { version, r#type } = self;
+        Ok(size_of_val(version) + size_of_val(r#type))
     }
 }
 
@@ -1915,11 +1533,11 @@ impl ControlBatch {
     const COMMIT: i16 = 1;
 
     pub fn is_abort(&self) -> bool {
-        self.r#type == Self::ABORT
+        matches!(self.r#type, Self::ABORT)
     }
 
     pub fn is_commit(&self) -> bool {
-        self.r#type == Self::COMMIT
+        matches!(self.r#type, Self::COMMIT)
     }
 
     pub fn version(self, version: i16) -> Self {
@@ -1945,9 +1563,7 @@ impl TryFrom<Bytes> for ControlBatch {
     type Error = Error;
 
     fn try_from(value: Bytes) -> Result<Self, Self::Error> {
-        let mut c = Cursor::new(value);
-        let mut deserializer = Decoder::new(&mut c);
-        Self::deserialize(&mut deserializer)
+        decode_marker(value)
     }
 }
 
@@ -1955,10 +1571,7 @@ impl TryFrom<ControlBatch> for Bytes {
     type Error = Error;
 
     fn try_from(value: ControlBatch) -> Result<Self, Self::Error> {
-        let mut encoder = Encoder::new(BytesMut::with_capacity(value.size_in_bytes()?));
-        value.serialize(&mut encoder)?;
-
-        Ok(Bytes::from(encoder))
+        encode_marker(&value)
     }
 }
 
@@ -1971,7 +1584,11 @@ pub struct EndTransactionMarker {
 
 impl ByteSize for EndTransactionMarker {
     fn size_in_bytes(&self) -> Result<usize> {
-        Ok(size_of_val(&self.version) + size_of_val(&self.coordinator_epoch))
+        let Self {
+            version,
+            coordinator_epoch,
+        } = self;
+        Ok(size_of_val(version) + size_of_val(coordinator_epoch))
     }
 }
 
@@ -1979,9 +1596,7 @@ impl TryFrom<Bytes> for EndTransactionMarker {
     type Error = Error;
 
     fn try_from(value: Bytes) -> Result<Self, Self::Error> {
-        let mut c = Cursor::new(value);
-        let mut deserializer = Decoder::new(&mut c);
-        Self::deserialize(&mut deserializer)
+        decode_marker(value)
     }
 }
 
@@ -1989,9 +1604,7 @@ impl TryFrom<EndTransactionMarker> for Bytes {
     type Error = Error;
 
     fn try_from(value: EndTransactionMarker) -> Result<Self, Self::Error> {
-        let mut encoder = Encoder::new(BytesMut::with_capacity(value.size_in_bytes()?));
-        value.serialize(&mut encoder)?;
-        Ok(Bytes::from(encoder))
+        encode_marker(&value)
     }
 }
 
@@ -2004,23 +1617,23 @@ pub enum EndpointType {
     Controller,
 }
 
+wire_codes! {
+    EndpointType as i8 {
+        Unknown = 0,
+        Broker = 1,
+        Controller = 2,
+    }
+}
+
 impl From<i8> for EndpointType {
     fn from(value: i8) -> Self {
-        match value {
-            1 => Self::Broker,
-            2 => Self::Controller,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<EndpointType> for i8 {
     fn from(value: EndpointType) -> Self {
-        match value {
-            EndpointType::Unknown => 0,
-            EndpointType::Broker => 1,
-            EndpointType::Controller => 2,
-        }
+        value.wire_code()
     }
 }
 
@@ -2031,16 +1644,19 @@ pub enum CoordinatorType {
     Share,
 }
 
+wire_codes! {
+    CoordinatorType as i8 {
+        Group = 0,
+        Transaction = 1,
+        Share = 2,
+    }
+}
+
 impl TryFrom<i8> for CoordinatorType {
     type Error = Error;
 
     fn try_from(value: i8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Group),
-            1 => Ok(Self::Transaction),
-            2 => Ok(Self::Share),
-            otherwise => Err(Error::InvalidCoordinatorType(otherwise)),
-        }
+        Self::from_wire(value).ok_or(Error::InvalidCoordinatorType(value))
     }
 }
 
@@ -2055,52 +1671,38 @@ pub enum ConfigResource {
     Unknown,
 }
 
+wire_codes! {
+    ConfigResource as i8 {
+        Unknown = 0,
+        Topic = 2,
+        Broker = 4,
+        BrokerLogger = 8,
+        ClientMetric = 16,
+        Group = 32,
+    }
+}
+
 impl From<i8> for ConfigResource {
     fn from(value: i8) -> Self {
-        match value {
-            2 => Self::Topic,
-            4 => Self::Broker,
-            8 => Self::BrokerLogger,
-            16 => Self::ClientMetric,
-            32 => Self::Group,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<CoordinatorType> for i8 {
     fn from(value: CoordinatorType) -> Self {
-        match value {
-            CoordinatorType::Group => 0,
-            CoordinatorType::Transaction => 1,
-            CoordinatorType::Share => 2,
-        }
+        value.wire_code()
     }
 }
 
 impl From<ConfigResource> for i8 {
     fn from(value: ConfigResource) -> Self {
-        match value {
-            ConfigResource::Unknown => 0,
-            ConfigResource::Topic => 2,
-            ConfigResource::Broker => 4,
-            ConfigResource::BrokerLogger => 8,
-            ConfigResource::ClientMetric => 16,
-            ConfigResource::Group => 32,
-        }
+        value.wire_code()
     }
 }
 
 impl From<ConfigResource> for i32 {
     fn from(value: ConfigResource) -> Self {
-        match value {
-            ConfigResource::Unknown => 0,
-            ConfigResource::Topic => 2,
-            ConfigResource::Broker => 4,
-            ConfigResource::BrokerLogger => 8,
-            ConfigResource::ClientMetric => 16,
-            ConfigResource::Group => 32,
-        }
+        value.wire_code().into()
     }
 }
 
@@ -2120,37 +1722,30 @@ pub enum ConfigType {
     Password,
 }
 
+wire_codes! {
+    ConfigType as i8 {
+        Unknown = 0,
+        Boolean = 1,
+        String = 2,
+        Int = 3,
+        Short = 4,
+        Long = 5,
+        Double = 6,
+        List = 7,
+        Class = 8,
+        Password = 9,
+    }
+}
+
 impl From<i8> for ConfigType {
     fn from(value: i8) -> Self {
-        match value {
-            1 => Self::Boolean,
-            2 => Self::String,
-            3 => Self::Int,
-            4 => Self::Short,
-            5 => Self::Long,
-            6 => Self::Double,
-            7 => Self::List,
-            8 => Self::Class,
-            9 => Self::Password,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<ConfigType> for i8 {
     fn from(value: ConfigType) -> i8 {
-        match value {
-            ConfigType::Boolean => 1,
-            ConfigType::String => 2,
-            ConfigType::Int => 3,
-            ConfigType::Short => 4,
-            ConfigType::Long => 5,
-            ConfigType::Double => 6,
-            ConfigType::List => 7,
-            ConfigType::Class => 8,
-            ConfigType::Password => 9,
-            ConfigType::Unknown => 0,
-        }
+        value.wire_code()
     }
 }
 
@@ -2168,35 +1763,29 @@ pub enum ConfigSource {
     Unknown,
 }
 
+wire_codes! {
+    ConfigSource as i8 {
+        Unknown = 0,
+        DynamicTopicConfig = 1,
+        DynamicBrokerConfig = 2,
+        DynamicDefaultBrokerConfig = 3,
+        StaticBrokerConfig = 4,
+        DefaultConfig = 5,
+        DynamicBrokerLoggerConfig = 6,
+        DynamicClientMetricsConfig = 7,
+        DynamicGroupConfig = 8,
+    }
+}
+
 impl From<i8> for ConfigSource {
     fn from(value: i8) -> Self {
-        match value {
-            1 => Self::DynamicTopicConfig,
-            2 => Self::DynamicBrokerConfig,
-            3 => Self::DynamicDefaultBrokerConfig,
-            4 => Self::StaticBrokerConfig,
-            5 => Self::DefaultConfig,
-            6 => Self::DynamicBrokerLoggerConfig,
-            7 => Self::DynamicClientMetricsConfig,
-            8 => Self::DynamicGroupConfig,
-            _ => Self::Unknown,
-        }
+        Self::from_wire(value).unwrap_or(Self::Unknown)
     }
 }
 
 impl From<ConfigSource> for i8 {
     fn from(value: ConfigSource) -> i8 {
-        match value {
-            ConfigSource::DynamicTopicConfig => 1,
-            ConfigSource::DynamicBrokerConfig => 2,
-            ConfigSource::DynamicDefaultBrokerConfig => 3,
-            ConfigSource::StaticBrokerConfig => 4,
-            ConfigSource::DefaultConfig => 5,
-            ConfigSource::DynamicBrokerLoggerConfig => 6,
-            ConfigSource::DynamicClientMetricsConfig => 7,
-            ConfigSource::DynamicGroupConfig => 8,
-            ConfigSource::Unknown => 0,
-        }
+        value.wire_code()
     }
 }
 
@@ -2208,45 +1797,39 @@ pub enum OpType {
     Subtract,
 }
 
+wire_codes! {
+    OpType as i8 {
+        Set = 0,
+        Delete = 1,
+        Append = 2,
+        Subtract = 3,
+    }
+}
+
 impl TryFrom<i8> for OpType {
     type Error = Error;
 
     fn try_from(value: i8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::Set),
-            1 => Ok(Self::Delete),
-            2 => Ok(Self::Append),
-            3 => Ok(Self::Subtract),
-            otherwise => Err(Error::InvalidOpType(otherwise)),
-        }
+        Self::from_wire(value).ok_or(Error::InvalidOpType(value))
     }
 }
 
 impl From<OpType> for i8 {
     fn from(value: OpType) -> Self {
-        match value {
-            OpType::Set => 0,
-            OpType::Delete => 1,
-            OpType::Append => 2,
-            OpType::Subtract => 3,
-        }
+        value.wire_code()
     }
 }
 
 /// convert a Kafka timestamp into system time
 pub fn to_system_time(timestamp: i64) -> Result<SystemTime> {
-    u64::try_from(timestamp)
-        .map(|timestamp| SystemTime::UNIX_EPOCH + Duration::from_millis(timestamp))
-        .map_err(Into::into)
+    let since_epoch = Duration::from_millis(u64::try_from(timestamp)?);
+    Ok(SystemTime::UNIX_EPOCH + since_epoch)
 }
 
 /// convert system time into a kafka timestamp
 pub fn to_timestamp(system_time: &SystemTime) -> Result<i64> {
-    system_time
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(Into::into)
-        .map(|since_epoch| since_epoch.as_millis())
-        .and_then(|since_epoch| i64::try_from(since_epoch).map_err(Into::into))
+    let since_epoch = system_time.duration_since(SystemTime::UNIX_EPOCH)?;
+    i64::try_from(since_epoch.as_millis()).map_err(Into::into)
 }
 
 /// List Offset
@@ -2270,9 +1853,9 @@ impl TryFrom<ListOffset> for i64 {
 
     fn try_from(value: ListOffset) -> Result<Self, Self::Error> {
         match value {
-            ListOffset::Earliest => Ok(ListOffset::EARLIEST_OFFSET),
+            ListOffset::Timestamp(at) => to_timestamp(&at),
             ListOffset::Latest => Ok(ListOffset::LATEST_OFFSET),
-            ListOffset::Timestamp(timestamp) => to_timestamp(&timestamp),
+            ListOffset::Earliest => Ok(ListOffset::EARLIEST_OFFSET),
         }
     }
 }
@@ -2281,11 +1864,11 @@ impl TryFrom<i64> for ListOffset {
     type Error = Error;
 
     fn try_from(value: i64) -> Result<Self, Self::Error> {
-        match value {
-            Self::EARLIEST_OFFSET => Ok(Self::Earliest),
-            Self::LATEST_OFFSET => Ok(Self::Latest),
-            timestamp => to_system_time(timestamp).map(Self::Timestamp),
-        }
+        Ok(match value {
+            Self::LATEST_OFFSET => Self::Latest,
+            Self::EARLIEST_OFFSET => Self::Earliest,
+            millis => Self::Timestamp(to_system_time(millis)?),
+        })
     }
 }
 
@@ -2295,15 +1878,23 @@ pub enum ScramMechanism {
     Scram512,
 }
 
+wire_codes! {
+    ScramMechanism as i8 {
+        Scram256 = 1,
+        Scram512 = 2,
+    }
+}
+
 impl FromStr for ScramMechanism {
     type Err = Error;
 
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-        match s {
-            "SCRAM-SHA-256" => Ok(ScramMechanism::Scram256),
-            "SCRAM-SHA-512" => Ok(ScramMechanism::Scram512),
-            otherwise => Err(Error::ParseScram(otherwise.to_string())),
-        }
+        let mechanism = match s {
+            "SCRAM-SHA-256" => Self::Scram256,
+            "SCRAM-SHA-512" => Self::Scram512,
+            unknown => return Err(Error::ParseScram(unknown.into())),
+        };
+        Ok(mechanism)
     }
 }
 
@@ -2311,29 +1902,19 @@ impl TryFrom<i8> for ScramMechanism {
     type Error = Error;
 
     fn try_from(value: i8) -> std::result::Result<Self, Self::Error> {
-        match value {
-            1 => Ok(ScramMechanism::Scram256),
-            2 => Ok(ScramMechanism::Scram512),
-            otherwise => Err(Error::UnknownScramMechanism(value)),
-        }
+        Self::from_wire(value).ok_or(Error::UnknownScramMechanism(value))
     }
 }
 
 impl From<ScramMechanism> for i32 {
     fn from(value: ScramMechanism) -> Self {
-        match value {
-            ScramMechanism::Scram256 => 1,
-            ScramMechanism::Scram512 => 2,
-        }
+        value.wire_code().into()
     }
 }
 
 impl From<ScramMechanism> for i8 {
     fn from(value: ScramMechanism) -> Self {
-        match value {
-            ScramMechanism::Scram256 => 1,
-            ScramMechanism::Scram512 => 2,
-        }
+        value.wire_code()
     }
 }
 
@@ -2353,68 +1934,191 @@ mod tests {
 
     #[test]
     fn frame_elapsed_millis() {
-        let pause = 6;
-        let now = SystemTime::now();
-        sleep(Duration::from_millis(pause));
-
-        assert!(Frame::elapsed_millis(now) >= pause);
+        let start = SystemTime::now();
+        sleep(Duration::from_millis(6));
+        assert!(Frame::elapsed_millis(start) >= 6);
     }
 
     #[test]
     fn batch_attribute() {
-        assert_eq!(0, i16::from(BatchAttribute::default()));
-        assert_eq!(
-            0,
-            i16::from(BatchAttribute::default().compression(Compression::None))
-        );
-        assert_eq!(
-            1,
-            i16::from(BatchAttribute::default().compression(Compression::Gzip))
-        );
-        assert_eq!(
-            2,
-            i16::from(BatchAttribute::default().compression(Compression::Snappy))
-        );
-        assert_eq!(
-            3,
-            i16::from(BatchAttribute::default().compression(Compression::Lz4))
-        );
-        assert_eq!(
-            4,
-            i16::from(BatchAttribute::default().compression(Compression::Zstd))
-        );
-        assert_eq!(
-            8,
-            i16::from(BatchAttribute::default().timestamp(TimestampType::LogAppendTime))
-        );
-        assert_eq!(16, i16::from(BatchAttribute::default().transaction(true)));
-        assert_eq!(32, i16::from(BatchAttribute::default().control(true)));
-        assert_eq!(
-            64,
-            i16::from(BatchAttribute::default().delete_horizon(true))
-        );
+        let attributes = [
+            (0, BatchAttribute::default()),
+            (0, BatchAttribute::default().compression(Compression::None)),
+            (1, BatchAttribute::default().compression(Compression::Gzip)),
+            (
+                2,
+                BatchAttribute::default().compression(Compression::Snappy),
+            ),
+            (3, BatchAttribute::default().compression(Compression::Lz4)),
+            (4, BatchAttribute::default().compression(Compression::Zstd)),
+            (
+                8,
+                BatchAttribute::default().timestamp(TimestampType::LogAppendTime),
+            ),
+            (16, BatchAttribute::default().transaction(true)),
+            (32, BatchAttribute::default().control(true)),
+            (64, BatchAttribute::default().delete_horizon(true)),
+        ];
+
+        for (encoded, attribute) in attributes {
+            assert_eq!(encoded, i16::from(attribute.clone()));
+            assert_eq!(attribute, BatchAttribute::try_from(encoded).unwrap());
+        }
     }
 
     #[test]
     fn reset_compression() -> Result<()> {
-        let mut attribute: i16 = BatchAttribute::default()
-            .compression(Compression::Gzip)
-            .into();
-
+        let gzip = i16::from(BatchAttribute::default().compression(Compression::Gzip));
         assert_eq!(
             Compression::Gzip,
-            BatchAttribute::try_from(attribute).map(|attribute| attribute.compression)?
+            BatchAttribute::try_from(gzip)?.compression
         );
 
-        attribute = BatchAttribute::try_from(attribute)
-            .map(|attribute| attribute.compression(Compression::None).into())?;
-
+        let reset = i16::from(BatchAttribute::try_from(gzip)?.compression(Compression::None));
         assert_eq!(
             Compression::None,
-            BatchAttribute::try_from(attribute).map(|attribute| attribute.compression)?
+            BatchAttribute::try_from(reset)?.compression
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn error_code_round_trips_its_wire_code() -> Result<()> {
+        for code in (-1..=119).chain([128]) {
+            assert_eq!(code, i16::from(ErrorCode::try_from(code)?));
+        }
+
+        for unknown in [-2, 120, 127, 129] {
+            assert!(matches!(
+                ErrorCode::try_from(unknown),
+                Err(Error::UnknownApiErrorCode(code)) if code == unknown
+            ));
+        }
+
+        assert_eq!("No error.", ErrorCode::None.to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn wire_codes_round_trip() -> Result<()> {
+        for code in i8::MIN..=i8::MAX {
+            if let Ok(level) = IsolationLevel::try_from(code) {
+                assert_eq!(code, i8::from(level));
+            }
+            if let Ok(coordinator) = CoordinatorType::try_from(code) {
+                assert_eq!(code, i8::from(coordinator));
+            }
+            if let Ok(op) = OpType::try_from(code) {
+                assert_eq!(code, i8::from(op));
+            }
+            if let Ok(mechanism) = ScramMechanism::try_from(code) {
+                assert_eq!(code, i8::from(mechanism));
+            }
+        }
+
+        assert_eq!(32, i32::from(ConfigResource::from(32)));
+        assert_eq!(ConfigResource::Unknown, ConfigResource::from(3));
+        assert_eq!(
+            ConfigSource::DynamicBrokerLoggerConfig,
+            ConfigSource::from(6)
+        );
+        assert_eq!(ConfigType::Password, ConfigType::from(9));
+        assert_eq!(EndpointType::Unknown, EndpointType::from(-1));
+        assert_eq!(Ack::FullIsr, Ack::try_from(-1)?);
+        assert!(Ack::try_from(2).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn list_offset() -> Result<()> {
+        assert_eq!(ListOffset::Earliest, ListOffset::try_from(-2)?);
+        assert_eq!(ListOffset::Latest, ListOffset::try_from(-1)?);
+        assert!(ListOffset::try_from(-3).is_err());
+
+        let at = ListOffset::try_from(1_700_000_000_000)?;
+        assert_eq!(1_700_000_000_000, i64::try_from(at)?);
+        Ok(())
+    }
+
+    #[test]
+    fn markers_round_trip() -> Result<()> {
+        let commit = ControlBatch::default().commit();
+        let encoded = Bytes::try_from(commit.clone())?;
+        assert_eq!(&[0, 0, 0, 1][..], &encoded[..]);
+        assert!(ControlBatch::try_from(encoded)?.is_commit());
+
+        let marker = EndTransactionMarker {
+            version: 0,
+            coordinator_epoch: 6,
+        };
+        let encoded = Bytes::try_from(marker.clone())?;
+        assert_eq!(marker, EndTransactionMarker::try_from(encoded)?);
+        Ok(())
+    }
+
+    fn inflate(compression: Compression, deflated: &'static [u8]) -> Result<Vec<u8>> {
+        let mut inflated = Vec::new();
+        _ = compression.inflator(deflated)?.read_to_end(&mut inflated)?;
+        Ok(inflated)
+    }
+
+    #[test]
+    fn snappy_raw_and_xerial_framed() -> Result<()> {
+        let records = b"records, records and records".repeat(4);
+        let block = snap::raw::Encoder::new().compress_vec(&records)?;
+
+        let raw = Vec::leak(block.clone());
+        assert_eq!(records, inflate(Compression::Snappy, raw)?);
+
+        let mut framed = XERIAL_MAGIC.to_vec();
+        framed.extend(1i32.to_be_bytes());
+        framed.extend(1i32.to_be_bytes());
+        framed.extend(i32::try_from(block.len())?.to_be_bytes());
+        framed.extend(block);
+        assert_eq!(records, inflate(Compression::Snappy, Vec::leak(framed))?);
+        Ok(())
+    }
+
+    #[test]
+    fn xerial_framed_in_more_than_one_block() -> Result<()> {
+        let first = b"the first 32 KiB block".repeat(3);
+        let second = b"and the block after it".repeat(2);
+
+        let mut framed = XERIAL_MAGIC.to_vec();
+        framed.extend(1i32.to_be_bytes());
+        framed.extend(1i32.to_be_bytes());
+        for block in [&first, &second] {
+            let compressed = snap::raw::Encoder::new().compress_vec(block)?;
+            framed.extend(i32::try_from(compressed.len())?.to_be_bytes());
+            framed.extend(compressed);
+        }
+
+        assert_eq!(
+            [first, second].concat(),
+            inflate(Compression::Snappy, Vec::leak(framed))?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_xerial_header_is_an_error_not_a_panic() {
+        assert!(inflate(Compression::Snappy, b"\x82SNAPPY\0").is_err());
+        assert!(inflate(Compression::Snappy, b"\x82SNAPPY\0\0\0\0\x01\0\0\0\x01\0\0").is_err());
+        assert!(
+            inflate(
+                Compression::Snappy,
+                b"\x82SNAPPY\0\0\0\0\x01\0\0\0\x01\0\0\0\x09\x02"
+            )
+            .is_err()
+        );
+        assert!(
+            inflate(
+                Compression::Snappy,
+                b"\x82SNAPPY\0\0\0\0\x01\0\0\0\x01\xff\xff\xff\xff"
+            )
+            .is_err()
+        );
     }
 }
 
