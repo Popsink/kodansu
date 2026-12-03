@@ -1,0 +1,17 @@
+# DescribeCluster (API key 60), captured off Apache Kafka by `just capture-wire`.
+# Each entry is a request and the broker's response to it, as hex, and
+# names the image it came off. `client` is the client id a Kafka client
+# sent; `synthesized` is a request this crate re-encoded from a
+# neighbouring capture.
+
+request 0 apache/kafka:3.9.1 client adminclient-1
+0000001a003c000000000003000d61646d696e636c69656e742d31000000
+response 0
+0000004c00000003000000000000000017354c3667336e5368542d654d43744b2d2d58383673770000000102
+0000000115686f73742e646f636b65722e696e7465726e616c0000b7f400008000000000
+
+request 1 apache/kafka:3.9.1 client GetOffsetShell
+0000001c003c000100000004000e4765744f66667365745368656c6c00000100
+response 1
+0000004d0000000400000000000000000117354c3667336e5368542d654d43744b2d2d583836737700000001
+020000000115686f73742e646f636b65722e696e7465726e616c0000b7f400008000000000

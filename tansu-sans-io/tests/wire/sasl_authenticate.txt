@@ -1,0 +1,20 @@
+# SaslAuthenticate (API key 36), captured off Apache Kafka by `just capture-wire`.
+# Each entry is a request and the broker's response to it, as hex, and
+# names the image it came off. `client` is the client id a Kafka client
+# sent; `synthesized` is a request this crate re-encoded from a
+# neighbouring capture.
+
+request 0 apache/kafka:3.9.1 client 
+0000001e002400007ffffffa00000000001000636170747572650063617074757265
+response 0
+0000000c7ffffffa0000000000000000
+
+request 1 apache/kafka:3.9.1 client 
+0000001e002400017ffffffa00000000001000636170747572650063617074757265
+response 1
+000000147ffffffa00000000000000000000000000000000
+
+request 2 apache/kafka:3.9.1 client 
+0000001d002400027ffffffa000000110063617074757265006361707475726500
+response 2
+000000127ffffffa0000000101000000000000000000

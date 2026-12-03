@@ -1,0 +1,20 @@
+# DeleteGroups (API key 42), captured off Apache Kafka by `just capture-wire`.
+# Each entry is a request and the broker's response to it, as hex, and
+# names the image it came off. `client` is the client id a Kafka client
+# sent; `synthesized` is a request this crate re-encoded from a
+# neighbouring capture.
+
+request 0 apache/kafka:3.9.1 client adminclient-1
+00000026002a000000000004000d61646d696e636c69656e742d31000000010009636170747572652d30
+response 0
+000000190000000400000000000000010009636170747572652d300000
+
+request 1 apache/kafka:3.9.1 client adminclient-1
+00000026002a000100000004000d61646d696e636c69656e742d31000000010009636170747572652d31
+response 1
+000000190000000400000000000000010009636170747572652d310000
+
+request 2 apache/kafka:3.9.1 client adminclient-1
+00000028002a000200000004000d61646d696e636c69656e742d3100020e636170747572652d333237363700
+response 2
+0000001c000000040000000000020e636170747572652d333237363700000000

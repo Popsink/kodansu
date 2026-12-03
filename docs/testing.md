@@ -75,6 +75,66 @@ directories are tracked (each holds a `.gitignore`) because the test harness
 creates the file, not the directory, and a missing directory fails the test
 rather than the write.
 
+## Wire fixtures
+
+`tansu-sans-io/tests/golden.rs` decodes and re-encodes, byte for byte, frames
+captured off a real Apache Kafka broker. They live in `tansu-sans-io/tests/wire/`,
+one file per API, as hex: a request and the broker's response to it, for every
+version of every API this broker advertises, each entry naming the image it came
+off and the client id that sent it. The tests read the files and nothing else, so
+the suite still needs no service. `tansu-broker/tests/wire_fixtures.rs` asks a
+broker on `memory://` what it advertises and fails on any version with no
+capture, so adding a route, or a descriptor gaining a version, is red until the
+capture is rerun.
+
+To recapture (Docker, and only for this):
+
+```shell
+just capture-wire
+git diff --stat tansu-sans-io/tests/wire/
+just test-workspace -E 'binary(golden) | binary(wire_fixtures)'
+```
+
+`tansu-sans-io/examples/wire_capture.rs` does the work, with nothing but the
+standard library and this crate, so `--all-targets` builds it without a new
+dependency. It starts `apache/kafka:3.9.1` with a plaintext and a SASL/PLAIN
+listener, and runs Kafka's own command line clients — topics, console producer
+and consumer, consumer groups, configs, ACLs, transactions — inside the
+container, pointed at a TCP proxy on the host that splits each direction on the
+4-byte length prefix and pairs responses to requests by correlation id. The
+broker advertises the proxy, so every connection a client opens goes through
+it.
+
+A client speaks the highest version both ends know, so one pass captures one
+version per API. The others come from rewriting the broker's `ApiVersions`
+answer on its way to the client, capping the APIs a script is for at a level,
+and running the scripts again for each level from 0 up. What is recorded is the
+broker's own bytes, before the rewrite. Two floors apply: Produce below v3 and
+Fetch below v4 are never captured, as they carry the pre-v2 MessageSet this
+broker neither decodes nor advertises (`tansu-service/src/api.rs`), and
+`Metadata` stops at v1, the oldest the Java client sends.
+
+A version no script reaches — the Java client never sends it (`ListOffsets` v0,
+`Metadata` v0, `SaslHandshake` v0), or only a broker does (`AddPartitionsToTxn`
+v4 and v5) — is **synthesized**: the nearest captured request of the API is
+decoded, re-encoded at that version and sent to the broker directly. The
+response is still Kafka's; the request is this crate's encoding of a real one,
+which the broker accepted. Its entry says `synthesized`.
+
+Two images, because no single Kafka serves every version: 3.9 is the last line
+with the oldest versions of everything (4.0 dropped them, KIP-896) and the
+first with neither `ConsumerGroupHeartbeat` v1 nor `ConsumerGroupDescribe` v1.
+The second run of the recipe captures those two off `apache/kafka:4.1.1` and
+`--merge`s them into the files the first wrote. The 4.1 broker's own
+`ApiVersions` v4 answer does not decode here (`maximum tagged fields exceeded`),
+so on that run the proxy passes it through uncapped; v1 is what its clients
+send anyway.
+
+When a frame does not survive the round trip, the test names the file line and
+the byte it differs at. A frame that is allowed not to — a known decoder gap —
+goes in `EXCEPTIONS` in `golden.rs` with its reason, and the test fails again
+once it round trips, so the list only shrinks. It is empty today.
+
 ## Coverage
 
 ```shell
@@ -196,13 +256,14 @@ where clippy says 228. Quote the clippy number when
 moving the threshold, or the two disagree by a factor of two.
 
 The threshold is deliberately set on **shipped** code. Test and bench targets
-can run over it — two 400-plus-line `DescribeConfigs` fixtures in
-`tansu-sans-io/tests/golden.rs` — because a golden fixture is a byte table and
-a protocol test is a script, neither of which shortens. Widening the threshold
-to swallow a fixture table would gate nothing, so those carry an `#[allow]` on
-the item instead. `tansu-sans-io/tests/snappy.rs` carried one on the whole
-file for a 1536-line body until its captures became hex constants behind one
-shared assertion, and it went with them.
+can run over it, because a golden fixture is a byte table and a protocol test
+is a script, neither of which shortens. Widening the threshold to swallow a
+fixture table would gate nothing, so such a body carries an `#[allow]` on the
+item instead. No test target carries one now: `tansu-sans-io/tests/snappy.rs` carried one on the
+whole file for a 1536-line body until its captures became hex constants behind
+one shared assertion, and `tansu-sans-io/tests/golden.rs` two, on 400-plus-line
+`DescribeConfigs` fixtures, until its tables moved to the captured files under
+`tests/wire/` (see [Wire fixtures](#wire-fixtures)).
 
 #553 took the count down rather than the threshold up: the near-copies in
 `tansu-broker/tests/policy_compact_delete.rs` and the fixture tables written

@@ -1,0 +1,19 @@
+# ConsumerGroupDescribe (API key 69), captured off Apache Kafka by `just capture-wire`.
+# Each entry is a request and the broker's response to it, as hex, and
+# names the image it came off. `client` is the client id a Kafka client
+# sent; `synthesized` is a request this crate re-encoded from a
+# neighbouring capture.
+
+request 0 apache/kafka:3.9.1 client adminclient-1
+000000290045000000000004000d61646d696e636c69656e742d3100020e636170747572652d333237363700
+00
+response 0
+0000002c000000040000000000020045000e636170747572652d333237363701000000000000000001018000
+00000000
+
+request 1 apache/kafka:4.1.1 client adminclient-1
+0000002e0045000100000004000d61646d696e636c69656e742d31000213636170747572652d33323736372d
+6e6578740000
+response 1
+0000003d0000000400000000000200000013636170747572652d33323736372d6e65787406456d7074790000
+00020000000108756e69666f726d01800000000000
