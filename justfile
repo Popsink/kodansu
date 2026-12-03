@@ -1366,6 +1366,16 @@ fmt:
 # ceiling had drifted 0.06 above main since the encoder, and comes back down to
 # the measured value.
 #
+#   defork  -329 lines, the sans-io build script rewritten  2823 -> 2823  2.6180 -> 2.6260
+#
+# `tansu-sans-io/build.rs` (DEV-811). The tagged structs and their mezzanine
+# twins were emitted by two copies each of the same derive, field conversion
+# and tag-buffer code, in `message_struct` and `common_struct`; `derives`,
+# `declaration`, `conversion`, `carried`, `tag_read`, `tag_written` and
+# `builders` now say each once, and `Body`'s match arms come from one
+# repetition over the message names. The generated `generate.rs` is byte for
+# byte what it was. Code went and no comment, so the ratio rises.
+#
 # The number lives here and nowhere else, unlike `coverage-ci`'s floor, which
 # `pr.yml` passes in: a second copy of a threshold this tight would mean `just
 # comments` on a laptop passing while CI fails.
@@ -1375,7 +1385,7 @@ fmt:
 # tracked, so neither can be counted.
 
 # Non-doc comment density per file and repo-wide, failing over ceiling%.
-comments ceiling="2.6181" top="12":
+comments ceiling="2.6260" top="12":
     #!/usr/bin/env bash
     set -euo pipefail
     # One awk over the whole list, deliberately not `| xargs awk`: xargs would
