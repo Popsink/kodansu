@@ -97,7 +97,7 @@ jobs:
           # This job asks whether the crates still COMPILE with their optional
           # features off, not whether they are warning-clean in a configuration
           # nobody ships. The toolchain action defaults to `-D warnings`, and with
-          # `dynostore` off roughly twenty items in `tansu-storage` are genuinely
+          # `dynostore` off roughly twenty items in `kodansu-storage` are genuinely
           # unused — the `METER`, the batch gauges, `TopicDefaults::apply` —
           # because their only consumers live inside the gated module. Cfg-ing all
           # of them would be churn in service of a build that is never produced.
@@ -148,7 +148,7 @@ jobs:
       CARGO_BUILD_BUILD_DIR: /mnt/build
       NEXTEST_PROFILE: ci
       RUST_BACKTRACE: 1
-      RUST_LOG: debug,tansu_sans_io=warn,tansu_model=warn
+      RUST_LOG: debug,kodansu_sans_io=warn,kodansu_model=warn
     steps:
       # No `just ci` and no AWS_*/STORAGE_ENGINE block here. Every test in the
       # workspace builds its own `StorageContainer` over `memory://`, which is
@@ -274,7 +274,7 @@ jobs:
   # `docs/testing.md` records that S3 and GCS are both untested — every other
   # test in the workspace runs on `memory://`, which *emulates* create-only and
   # etag CAS behind a mutex. Azurite implements them. So for the first time the
-  # ten assertions in `tansu-storage/tests/conditional_put.rs` run against a
+  # ten assertions in `kodansu-storage/tests/conditional_put.rs` run against a
   # store that could actually disagree with `InMemory`, on every PR rather than
   # nightly (minio) or never (GCS).
   #
@@ -283,7 +283,7 @@ jobs:
   # nothing needing a service belongs in front of it. This job feeds `all-green`
   # instead, so it becomes enforced the moment branch protection moves.
   #
-  # It also carries the offline audit's own target (#531). `tansu audit` has its
+  # It also carries the offline audit's own target (#531). `kodansu audit` has its
   # own object-store builder, which is how it came to refuse `abfss://` outright
   # while the broker ran on it; every read it makes is a suffix GET, and
   # `object_store` refuses one against Azure *client-side*. That refusal never
@@ -302,7 +302,7 @@ jobs:
       CARGO_BUILD_BUILD_DIR: /mnt/build
       NEXTEST_PROFILE: ci
       RUST_BACKTRACE: 1
-      RUST_LOG: debug,tansu_sans_io=warn,tansu_model=warn
+      RUST_LOG: debug,kodansu_sans_io=warn,kodansu_model=warn
     steps:
       - run: sudo mkdir /mnt/build
       - run: sudo chmod a+rwxt /mnt/build

@@ -10,7 +10,7 @@
 #            and load-bearing here (`broken_intra_doc_links = "deny"`). Never
 #            counted against anything, in either half of the ratio, because a
 #            total-comment threshold flags the wrong file: half the lines of
-#            `tansu-service/src/lib.rs` are comment, and the split is 308 doc
+#            `kodansu-service/src/lib.rs` are comment, and the split is 308 doc
 #            against 4 non-doc.
 #   non-doc  a line beginning `//` that is not a doc comment. The population the
 #            rule is about, and 6,387 of its 6,519 lines are indented, i.e.
@@ -31,7 +31,7 @@
 #
 # Two things the tree makes safe to ignore. Block comments (`/* */`) do not
 # occur in it at all — the single `/*` that `git grep` finds is a glob inside a
-# doc comment in `tansu-storage/src/audit.rs`. And every file but one carries
+# doc comment in `kodansu-storage/src/audit.rs`. And every file but one carries
 # the licence header, the exception opening with `//!`.
 
 FNR == 1 {

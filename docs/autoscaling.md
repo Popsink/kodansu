@@ -63,7 +63,7 @@ Throughput cross-checks already exist and are worth graphing next to it:
 > empty fetch records 5 000 ms and did no work; reading that histogram as
 > saturation is the same mistake as reading requests-in-flight.
 
-> **The bucket boundaries changed in #539.** Every histogram in `tansu-service`
+> **The bucket boundaries changed in #539.** Every histogram in `kodansu-service`
 > took the OTel SDK's default ladder, whose top finite bucket is 10 000 — 10 s
 > for a duration and 10 kB for a size. 9% of production responses exceeded
 > 10 kB and shared one `+Inf` bucket, so nothing the broker publishes could
@@ -196,7 +196,7 @@ A scaled-up replica has to answer `ApiVersions`, `Metadata` and
 `request.timeout.ms` — 30 s by default.
 
 Measured, from nothing to a `Metadata` answered over a real socket
-(`tansu-broker/tests/cold_start.rs`, over `memory://`):
+(`kodansu-broker/tests/cold_start.rs`, over `memory://`):
 
 | | |
 |---|---|

@@ -27,13 +27,13 @@ defork-report:
 defork-check:
     python3 .github/scripts/defork-report.py --check
 
-build profile="dev" features="dynostore" bin="tansu": (cargo-build "--profile" profile "--timings" "--bin" bin "--no-default-features" "--features" features)
+build profile="dev" features="dynostore" bin="kodansu": (cargo-build "--profile" profile "--timings" "--bin" bin "--no-default-features" "--features" features)
 
 build-storage: clean-workspace (build "dev" "dynostore")
 
 build-examples: (cargo-build "--examples")
 
-release: (cargo-build "--release" "--bin" "tansu" "--no-default-features" "--features" "dynostore")
+release: (cargo-build "--release" "--bin" "kodansu" "--no-default-features" "--features" "dynostore")
 
 test: test-workspace test-doc
 
@@ -45,21 +45,21 @@ nextest *args:
 test-doc:
     cargo test --workspace --doc --all-features
 
-# Recapture `tansu-sans-io/tests/wire/` off a real Apache Kafka (DEV-812): the
+# Recapture `kodansu-sans-io/tests/wire/` off a real Apache Kafka (DEV-812): the
 # frames `tests/golden.rs` round trips. Needs Docker, and only this recipe does;
 # the tests read the committed files. The keys are every API the broker
-# advertises (`tansu-broker/tests/wire_fixtures.rs` fails when they drift),
+# advertises (`kodansu-broker/tests/wire_fixtures.rs` fails when they drift),
 # plus OffsetForLeaderEpoch (23) and ListTransactions (66), which the fixtures
 # this replaced covered. 3.9 serves every version the descriptors declare but
 # the KIP-848 group APIs' v1, which only 4.x has; the second run merges those
 # in. See docs/testing.md.
 capture-wire:
-    cargo run --package tansu-sans-io --example wire_capture -- \
+    cargo run --package kodansu-sans-io --example wire_capture -- \
       --keys 0,1,2,3,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,28,29,30,31,32,36,42,44,46,48,49,50,51,60,66,68,69,75
-    cargo run --package tansu-sans-io --example wire_capture -- \
+    cargo run --package kodansu-sans-io --example wire_capture -- \
       --image apache/kafka:4.1.1 --merge --keys 68,69
 
-# The `tansu-storage` suite against whatever object store `url` names (#357).
+# The `kodansu-storage` suite against whatever object store `url` names (#357).
 #
 # `TANSU_TEST_STORAGE_URL` is what every test in the crate builds from, defaulting
 # to `memory://tansu/` — which is what `test-workspace` above runs, and why it
@@ -70,14 +70,14 @@ capture-wire:
 # test, and building them here buys nothing.
 test-storage url="memory://tansu/":
     TANSU_TEST_STORAGE_URL="{{ url }}" \
-      cargo nextest run --package tansu-storage --all-features --no-fail-fast
+      cargo nextest run --package kodansu-storage --all-features --no-fail-fast
 
 # Just the conditional-put conformance target, which is the whole reason the URL
 # is a parameter: `InMemory` emulates create-only and etag CAS, S3 implements them
 # with `If-None-Match`, and this is where a divergence between the two shows up.
 test-conditional-put url="memory://tansu/":
     TANSU_TEST_STORAGE_URL="{{ url }}" \
-      cargo nextest run --package tansu-storage --all-features -E 'binary(conditional_put)'
+      cargo nextest run --package kodansu-storage --all-features -E 'binary(conditional_put)'
 
 # The same conformance target against Azurite — the first backend where it runs
 # on every PR rather than nightly or never (#420, docs/testing.md).
@@ -93,7 +93,7 @@ test-conditional-put url="memory://tansu/":
 # namespace or throttling.
 test-conditional-put-azurite: az-up
     AZURE_STORAGE_USE_EMULATOR=true TANSU_TEST_STORAGE_URL="az://tansu/" \
-      cargo nextest run --package tansu-storage --all-features -E 'binary(conditional_put)'
+      cargo nextest run --package kodansu-storage --all-features -E 'binary(conditional_put)'
 
 # The offline audit against Azurite, which is the only automated proof that
 # `tansu audit` can read a footer out of an Azure store at all (#531).
@@ -105,7 +105,7 @@ test-conditional-put-azurite: az-up
 # nevertheless the right place to catch it.
 test-audit-azurite: az-up
     AZURE_STORAGE_USE_EMULATOR=true TANSU_TEST_STORAGE_URL="az://tansu/" \
-      cargo nextest run --package tansu-storage --all-features -E 'binary(audit)'
+      cargo nextest run --package kodansu-storage --all-features -E 'binary(audit)'
 
 # Every target that runs against Azurite, which is what `pr.yml` runs. `az-up`
 # tears compose down and back up, so the two cannot simply be listed as
@@ -113,7 +113,7 @@ test-audit-azurite: az-up
 # first.
 test-azurite: az-up
     AZURE_STORAGE_USE_EMULATOR=true TANSU_TEST_STORAGE_URL="az://tansu/" \
-      cargo nextest run --package tansu-storage --all-features \
+      cargo nextest run --package kodansu-storage --all-features \
       -E 'binary(conditional_put) + binary(audit)'
 
 # Many groups at once: the program exit criterion for #359.
@@ -124,7 +124,7 @@ test-azurite: az-up
 #
 #     TANSU_SCALE_GROUPS=8 just test-group-scale
 test-group-scale *args:
-    cargo nextest run --package tansu-broker --all-features \
+    cargo nextest run --package kodansu-broker --all-features \
       -E 'binary(group_scale)' --run-ignored all {{ args }}
 
 # What GCS costs that S3 does not, on a laptop, with no bucket.
@@ -137,7 +137,7 @@ test-group-scale *args:
 # `#[ignore]`d because it is wall clock rather than a regression gate: ~95s,
 # most of it the group-formation case.
 test-gcs *args:
-    cargo nextest run --package tansu-storage --all-features \
+    cargo nextest run --package kodansu-storage --all-features \
       -E 'test(dynostore::tests::gcs::)' --run-ignored all --no-capture {{ args }}
 
 # The storage suite against minio, the closest thing to S3 that runs on a laptop.
@@ -150,7 +150,7 @@ test-gcs *args:
 test-storage-minio: s3-up
     AWS_ENDPOINT="http://localhost:9000" AWS_ALLOW_HTTP="true" \
       TANSU_TEST_STORAGE_URL="s3://tansu/" \
-      cargo nextest run --package tansu-storage --all-features --no-fail-fast
+      cargo nextest run --package kodansu-storage --all-features --no-fail-fast
 
 # The crates and features coverage is measured over. Deliberately the same set
 # `test-workspace` runs, minus `--all-targets`: measuring a different set to the
@@ -160,7 +160,7 @@ test-storage-minio: s3-up
 # example targets too, and llvm-cov then counts their lines as uncovered source.
 # Note what that does *not* buy: `[[bin]]` targets are in cargo's default set, so
 # dropping `--all-targets` leaves them in. #549 was exactly that hole — an
-# auto-discovered `tansu-sans-io/src/bin/bench.rs` nothing ran, 1955 uncovered
+# auto-discovered `kodansu-sans-io/src/bin/bench.rs` nothing ran, 1955 uncovered
 # lines, 5.5% of the denominator. A new `src/bin/*.rs` re-opens it.
 # `--exclude fuzz` is here for the same reason as in `test-workspace`: the crate
 # needs a C++ libfuzzer toolchain that is not always present.
@@ -214,10 +214,10 @@ check:
 #
 # `fuzz` needs a C++ libfuzzer toolchain that is not always present. `tansu` is
 # the binary, and its only feature gates the dependencies it is made of
-# (`dep:tansu-broker`, `dep:tansu-cli`, `dep:tansu-storage`), so building it
+# (`dep:kodansu-broker`, `dep:kodansu-cli`, `dep:kodansu-storage`), so building it
 # without them is not a thing to ask for.
 check-no-default-features:
-    cargo check --workspace --exclude fuzz --exclude tansu --no-default-features --all-targets
+    cargo check --workspace --exclude fuzz --exclude kodansu --no-default-features --all-targets
 
 clippy:
     cargo clippy --workspace --all-features --all-targets -- -D warnings
@@ -569,7 +569,7 @@ fmt:
 # cited `//` blocks (#363, #578) stay as they were.
 #   defork  -125 lines, shared test setup  3176 -> 3176  2.6850 -> 2.6881
 #
-# `tansu-storage/tests/common` gains `storage`, `serve` and `topic`, and four
+# `kodansu-storage/tests/common` gains `storage`, `serve` and `topic`, and four
 # tests drop the container builder and the `MapStateLayer` wrapping they each
 # spelled out. Their cited `//` blocks stay; none was added or removed.
 #   defork  -121 lines, six tests merged into fresh_store  3178 -> 3178  2.6880 -> 2.6909
@@ -676,25 +676,25 @@ fmt:
 # the DescribeCluster `matches!` becomes one assertion per field.
 #   defork  -38 lines, the group consumer example rewritten  3091 -> 3091  2.7420 -> 2.7429
 #
-# `tansu-client/examples/group_consumer.rs` builds its subscriber, requests
+# `kodansu-client/examples/group_consumer.rs` builds its subscriber, requests
 # and layers in short `let` steps, and `--heartbeat-interval` parses with
 # `humantime::parse_duration` directly. The ceiling rises because only code
 # went: the comment count did not move.
 #   defork  -315 lines, the sans-io message metadata tests in one binary  3091 -> 3091  2.7429 -> 2.7480
 #
-# Six `tansu-sans-io` test binaries each checked one message in
+# Six `kodansu-sans-io` test binaries each checked one message in
 # `MESSAGE_META`, through the same lookup and `.map(..).unwrap()` chains.
 # `tests/message_meta.rs` holds the six tests over `message`, `field`,
 # `structure_names` and `sequence_of`. The ceiling rises because only code
 # went: the comment count did not move.
 #   defork  -144 lines, the request examples on a shared module  3091 -> 3091  2.7480 -> 2.7519
 #
-# `tansu-client`'s metadata, create_topic, produce, fetch and list_offsets
+# `kodansu-client`'s metadata, create_topic, produce, fetch and list_offsets
 # examples each set up the same subscriber and client and built the same
 # `Metadata` request. `examples/common/mod.rs` holds those, and each example
 # builds its request in short `let` steps. The ceiling rises because only
 # code went: the comment count did not move.
-#   defork  -54 lines, the tansu-service round-trip tests on shared fixtures  3091 -> 3091  2.7519 -> 2.7533
+#   defork  -54 lines, the kodansu-service round-trip tests on shared fixtures  3091 -> 3091  2.7519 -> 2.7533
 #
 # `tests/ch.rs` and `tests/tcp.rs` each built the same `Metadata` request
 # frame and canned response inline. `tests/common/mod.rs` holds them,
@@ -716,55 +716,55 @@ fmt:
 # `join_static` and `assert_leads_alone` carry them, and the narration goes.
 #   defork  -242 lines, the FetchResponse metadata checks into `message_meta`  3087 -> 3087  2.7542 -> 2.7590
 #
-# `tansu-sans-io/tests/fetch_response.rs` looked `FetchResponse` up in
+# `kodansu-sans-io/tests/fetch_response.rs` looked `FetchResponse` up in
 # `MESSAGE_META` again in each of thirteen tests to check one field's
 # versions and whether its parent requires it. It becomes one table-driven
 # test in `tests/message_meta.rs`. The ceiling rises because only code went:
 # the comment count did not move.
 #   defork  -264 lines, the sans-io malformed-input tests as tables  3087 -> 3036  2.7590 -> 2.7191
 #
-# `tansu-sans-io/tests/gap6.rs` was twenty-five one-assertion tests under
+# `kodansu-sans-io/tests/gap6.rs` was twenty-five one-assertion tests under
 # `// ====` section banners, each byte annotated with a narrating comment.
 # The same inputs are now four table-driven tests whose case labels say what
 # each input is, and the banners and narration go.
 #   defork  -132 lines, the sans-io round-trip properties on shared helpers  3036 -> 3005  2.7191 -> 2.6942
 #
-# `tansu-sans-io/tests/proptest.rs` checked each varint's round trip, zigzag
+# `kodansu-sans-io/tests/proptest.rs` checked each varint's round trip, zigzag
 # identity and reported size in separate properties under `// ----`
 # banners, and compared the batches field by field. The properties now share
 # `through_codec` and `through_serde`, keep their strategies and case counts,
 # and the banners and a commented-out assertion go.
 #   defork  -135 lines, the topic storage tests on shared helpers  3005 -> 3004  2.6942 -> 2.6959
 #
-# `tansu-broker/tests/topic.rs` registered a broker, built a topic and
+# `kodansu-broker/tests/topic.rs` registered a broker, built a topic and
 # checked every partition of a description inline in each of five tests.
 # `registered`, `topic`, `create` and `assert_described` carry them, and a
 # commented-out assertion goes. The ceiling rises because code went faster
 # than comments: one line of each kind for every hundred and thirty-five.
 #   defork  -179 lines, the DescribeConfigs tests on a topic fixture  3004 -> 3004  2.6959 -> 2.6998
 #
-# `tansu-broker/tests/describe_configs.rs` spelled out three
+# `kodansu-broker/tests/describe_configs.rs` spelled out three
 # `IncrementalAlterConfigs` and four `DescribeConfigs` requests in full. A
 # `Topic` fixture with `described` and `alter_policy` carries them, and the
 # cited #225 notes move unchanged. The ceiling rises because only code went:
 # the comment count did not move.
 #   defork  -167 lines, the fetch tests on shared helpers  3004 -> 3004  2.6998 -> 2.7034
 #
-# `tansu-broker/tests/fetch.rs` created a topic, listed its latest offset,
+# `kodansu-broker/tests/fetch.rs` created a topic, listed its latest offset,
 # built a fetch and summed the fetched records inline in both tests.
 # `a_partition`, `latest`, `fetched`, `batches` and `records` carry them, and
 # the cited #552 note moves unchanged. The ceiling rises because only code
 # went: the comment count did not move.
 #   defork  -195 lines, the committed-offset tests on shared helpers  3004 -> 3004  2.7034 -> 2.7071
 #
-# `tansu-broker/tests/cg.rs` registered a broker, created a topic,
+# `kodansu-broker/tests/cg.rs` registered a broker, created a topic,
 # committed and fetched an offset inline in each of seven tests.
 # `registered`, `a_partition`, `commit`, `fetched` and `deleted_alone` carry
 # them. The ceiling rises because only code went: the comment count did not
 # move.
 #   defork  -307 lines, the metadata tests on a cluster fixture  3004 -> 3004  2.7071 -> 2.7134
 #
-# `tansu-broker/tests/metadata.rs` registered a broker, created a topic and
+# `kodansu-broker/tests/metadata.rs` registered a broker, created a topic and
 # checked the broker and every partition inline in each of six tests. A
 # `Cluster` fixture with `created`, `metadata` and `assert_found`, and
 # `assert_unknown`, carry them; the cited #593 note moves, naming the renamed
@@ -779,21 +779,21 @@ fmt:
 # needed. The cited #195 session-timeout note moves unchanged.
 #   defork  -75 lines, the compact/delete policy helpers rewritten  2964 -> 2964  2.6819 -> 2.6835
 #
-# `tansu-broker/tests/policy_compact_delete.rs` keeps its cases and their
+# `kodansu-broker/tests/policy_compact_delete.rs` keeps its cases and their
 # notes; its broker stack, topic creation and the Produce, ListOffsets and
 # Fetch requests behind `produce_keyed`, `list_offset` and `fetched` are
 # rebuilt in short `let` steps. The ceiling rises because only code went:
 # the comment count did not move.
 #   defork  -389 lines, the produce/fetch tests on shared helpers  2964 -> 2954  2.6835 -> 2.6827
 #
-# `tansu-broker/tests/produce_fetch.rs` spelled out an idempotent produce
+# `kodansu-broker/tests/produce_fetch.rs` spelled out an idempotent produce
 # loop and, twice over, a transactional one with its AddPartitionsToTxn,
 # commit and end marker, plus the same fetch and comparison, under
 # narrating comments. `a_partition`, `committed_transactions`, `fetched`,
 # `placed` and `assert_as_produced` carry them, and the narration goes.
 #   defork  -453 lines, the ListOffsets tests on shared helpers  2954 -> 2954  2.6827 -> 2.6922
 #
-# `tansu-broker/tests/list_offsets.rs` spelled out eight ListOffsets and
+# `kodansu-broker/tests/list_offsets.rs` spelled out eight ListOffsets and
 # three Produce requests in full in one 500-line body, with the cited #444
 # note repeated three times. `listed`, `produced`, `listed_on` and the
 # assertions carry them; the #444 note stays once and the #177 notes move
@@ -801,20 +801,20 @@ fmt:
 # ceiling rises because code went faster than the comments that counted.
 #   defork  -94 lines, the broker test helpers rewritten  2954 -> 2951  2.6922 -> 2.6921
 #
-# `tansu-broker/tests/common/mod.rs` keeps every helper the test binaries
+# `kodansu-broker/tests/common/mod.rs` keeps every helper the test binaries
 # call, with the same arguments; the bodies are rebuilt in short `let`
 # steps, the unused `offset_fetch` goes, and `JoinResponse` becomes a
 # `Joined` struct whose two users, `cg_dynamic` and `cg_static`, follow.
 # A commented-out `debug!` and a narrating comment go.
 #   defork  -194 lines, the sans-io API tests as round trips  2951 -> 2931  2.6921 -> 2.6777
 #
-# `tansu-sans-io/tests/api.rs` spelled out every wire value of every enum as
+# `kodansu-sans-io/tests/api.rs` spelled out every wire value of every enum as
 # a named constant and its own assertion, under narrating comments
 # (`// compression round-trip`). One `round_trip` helper takes the values,
 # eleven tests take the nineteen, and the narration goes.
 #   defork  -347 lines, the sans-io consumer tests on shared helpers  2931 -> 2926  2.6777 -> 2.6800
 #
-# `tansu-sans-io/tests/consumer.rs` repeated the same decode, assert and
+# `kodansu-sans-io/tests/consumer.rs` repeated the same decode, assert and
 # re-encode body around each wire fixture, and the same builder and
 # JoinGroupResponse around each `GroupConsumer` step. The fixtures are hex
 # constants of the same bytes, `assert_subscribed`, `assert_assigned`,
@@ -823,21 +823,21 @@ fmt:
 # comments that counted.
 #   defork  -223 lines, the decode bench over hex fixtures  2926 -> 2926  2.6800 -> 2.6856
 #
-# `tansu-sans-io/benches/decode_bench.rs` wrote each of its three captured
+# `kodansu-sans-io/benches/decode_bench.rs` wrote each of its three captured
 # request frames as a decimal byte table inside its own bench function. The
 # frames are hex constants of the same bytes, benched by name from one
 # table, and the cited #555 `too_many_lines` allow the tables needed goes.
 # The ceiling rises because only code went: the comment count did not move.
 #   defork  -19 lines, the dynostore test helpers rewritten  2926 -> 2926  2.6856 -> 2.6861
 #
-# `tansu-storage/src/dynostore/tests.rs` keeps every helper its test
+# `kodansu-storage/src/dynostore/tests.rs` keeps every helper its test
 # modules share; `init_tracing` is rebuilt in short `let` steps, and its two
 # own tests, a `BTreeMap::range` check and a serde widening check, are
 # rewritten to assert the same. The ceiling rises because only code went:
 # the comment count did not move.
 #   defork  -6 lines, the storage test helpers rewritten  2926 -> 2926  2.6861 -> 2.6865
 #
-# `tansu-storage/tests/common/mod.rs` keeps its store, cluster and topic
+# `kodansu-storage/tests/common/mod.rs` keeps its store, cluster and topic
 # helpers and their cited #357 docs; the error type is a `Failure` enum
 # behind the `Error` alias every test names, its `Message` variant is
 # `Failed` in the three tests that raise it, its `Arc` conversions come from
@@ -845,7 +845,7 @@ fmt:
 # rises because only code went: the comment count did not move.
 #   defork  -1367 lines, the snappy captures as hex behind one assertion  2926 -> 2926  2.6865 -> 2.7202
 #
-# `tansu-sans-io/tests/snappy.rs` wrote its three produce captures as decimal
+# `kodansu-sans-io/tests/snappy.rs` wrote its three produce captures as decimal
 # byte tables, each followed by the same twenty lines of assertions. They are
 # hex constants of the same bytes behind `assert_one_record_of`, the 1 000
 # record case stays ignored, now saying why, and the cited #553 file-level
@@ -942,19 +942,19 @@ fmt:
 # tests' doc comments. Two comment lines went, so the ceiling comes down.
 #   defork  -10 lines, the frame router and ApiVersions service rewritten  2911 -> 2911  2.7138 -> 2.7141
 #
-# `tansu-service`'s `api.rs` keeps its declarations and the #322 record-format
+# `kodansu-service`'s `api.rs` keeps its declarations and the #322 record-format
 # floor with its tests. The `ApiVersions` answer is assembled in `let` steps
 # from the same messages and the same floor; routing and duplicate-route
 # refusal are unchanged. Only code went.
 #   defork  -0 lines, the consumer group service rewritten  2911 -> 2910  2.7141 -> 2.7140
 #
-# `tansu-service`'s `ConsumerGroupLayer`/`ConsumerGroupService` keep their
+# `kodansu-service`'s `ConsumerGroupLayer`/`ConsumerGroupService` keep their
 # declarations. One uncited comment went — `// 1/3 of session timeout,
 # otherwise 3 seconds`, which said what the next line says — so the ceiling
 # comes down.
 #   defork  -15 lines, the stream layers' small bodies rewritten  2910 -> 2910  2.7140 -> 2.7144
 #
-# `tansu-service`'s `stream.rs` is the TCP path, so only its small bodies moved:
+# `kodansu-service`'s `stream.rs` is the TCP path, so only its small bodies moved:
 # the imports, the `Debug` impls, the `layer` constructors, two setters,
 # `elapsed_millis`, the metric attributes and `BytesService::serve`. The accept
 # loop and the frame reading and writing are untouched. Only code went.
@@ -966,9 +966,9 @@ fmt:
 # twice over became two helpers. Every rewritten method's `Debug` output was
 # diffed against the previous body before and after, and is identical. Only
 # code went.
-#   defork  -232 lines, the tansu-service route tests rewritten  2910 -> 2910  2.7159 -> 2.7211
+#   defork  -232 lines, the kodansu-service route tests rewritten  2910 -> 2910  2.7159 -> 2.7211
 #
-# `tansu-service/tests/route.rs` is rewritten whole and leaves `inherited`. Its
+# `kodansu-service/tests/route.rs` is rewritten whole and leaves `inherited`. Its
 # seven tests built the same router and the same client stack seven times;
 # five tests on shared helpers keep every assertion. Only code went, a lot of
 # it, so the ceiling rises.
@@ -1001,11 +1001,11 @@ fmt:
 # against the old body too. Five comment lines went, so the ceiling comes down.
 #   defork  -51 lines, the model's JSON field readers rewritten  2869 -> 2866  2.6961 -> 2.6945
 #
-# `tansu-model/src/wv.rs` keeps `Wv`, the `As` and `AsOption` traits and every
+# `kodansu-model/src/wv.rs` keeps `Wv`, the `As` and `AsOption` traits and every
 # impl and signature. The bodies read through one `field` accessor, and the
 # narrowing reads through one `narrowed` helper, with the same errors:
 # `Message(name)` for a field that is absent or of the wrong type, `TryFromInt`
-# for one that does not fit. `tansu-sans-io`'s generated code is byte-for-byte
+# for one that does not fit. `kodansu-sans-io`'s generated code is byte-for-byte
 # the same before and after. The tests build their JSON with `json!` and keep
 # every expectation, and they pass against the old body too. The `//` above
 # `Wv` became its doc comment and two commented-out test cases went: three
@@ -1068,7 +1068,7 @@ fmt:
 # code went, so the ceiling rises.
 #   defork  -149 lines, the service crate root rewritten  2834 -> 2834  2.6725 -> 2.6724
 #
-# `tansu-service/src/lib.rs` keeps `Error`, `Severity`, `Classify`, the
+# `kodansu-service/src/lib.rs` keeps `Error`, `Severity`, `Classify`, the
 # latency layer and service, and every impl and signature. The crate docs'
 # four doctests became one that routes, stacks and serves both requests, with
 # the same assertions; `host_port` resolves the same first IPv4 address and
@@ -1077,7 +1077,7 @@ fmt:
 # code went, and the ratio barely moved, so the ceiling falls with it.
 #   defork  -27 lines, the auth crate root rewritten  2834 -> 2834  2.6724 -> 2.6731
 #
-# `tansu-auth/src/lib.rs` keeps `Error`, `Authentication`, `Stage`,
+# `kodansu-auth/src/lib.rs` keeps `Error`, `Authentication`, `Stage`,
 # `AuthError`, `Success`, `Justification`, `Callback` and every impl and
 # signature. `check` returns early instead of chaining, with the same
 # `MissingProperty`, `Bad` and `UnknownMechanism` answers, the PLAIN password
@@ -1087,7 +1087,7 @@ fmt:
 #
 #   defork  -78 lines, the object-store metering decorator rewritten  2834 -> 2834  2.6731 -> 2.6752
 #
-# `tansu-storage/src/dynostore/metron.rs` keeps `Metron`, its fields, and
+# `kodansu-storage/src/dynostore/metron.rs` keeps `Metron`, its fields, and
 # every impl and signature. The five metered requests share `observe`, which
 # records the same latency on success and counts the same failure on error,
 # with the same `reason`, `class`, `method`, `cluster` and `prefix` labels in
@@ -1096,7 +1096,7 @@ fmt:
 #
 #   defork  +12 lines, the frame layers rewritten  2834 -> 2819  2.6752 -> 2.6611
 #
-# `tansu-service/src/frame.rs` keeps every layer and service, their fields,
+# `kodansu-service/src/frame.rs` keeps every layer and service, their fields,
 # and every impl and signature. The v0 SASL handshake's three states move into
 # `handshake_v0`, `begin_handshake_v0` and `end_handshake_v0`, and its framing
 # into `opaque_token` and `length_prefixed`, with the same bytes, the same
@@ -1106,7 +1106,7 @@ fmt:
 #
 #   defork  -73 lines, the client crate root rewritten  2819 -> 2817  2.6611 -> 2.6611
 #
-# `tansu-client/src/lib.rs` keeps `Error`, `Connection`, `ConnectionManager`,
+# `kodansu-client/src/lib.rs` keeps `Error`, `Connection`, `ConnectionManager`,
 # `Builder`, every layer and service, their fields, and every impl and
 # signature. The two connection services share `checkout`, which times the
 # same pool wait, and the metric statics share `millis`, `counter` and `gauge`,
@@ -1117,7 +1117,7 @@ fmt:
 #
 #   defork  -4 lines, the broker crate root and coordinator shells rewritten  2817 -> 2817  2.6611 -> 2.6612
 #
-# `tansu-broker`'s `lib.rs`, `service.rs`, `coordinator.rs` and
+# `kodansu-broker`'s `lib.rs`, `service.rs`, `coordinator.rs` and
 # `coordinator/group.rs` keep every type, trait, impl and signature. The
 # `From` impls wrap the same `Arc`s, `CancelKind` gives the same patience,
 # `TracingFormat` parses the same two names, and `services` builds the same
@@ -1126,7 +1126,7 @@ fmt:
 #
 #   defork  -229 lines, the broker's storage routes on one macro  2817 -> 2817  2.6612 -> 2.6670
 #
-# `tansu-broker/src/service/storage.rs` keeps all 29 route functions and their
+# `kodansu-broker/src/service/storage.rs` keeps all 29 route functions and their
 # signatures, `Acks` and the #440/#588 reasoning on it. Each route spelled out
 # the same map-error, map-state and frame-request layers around its service;
 # `storage_route!` spells them once and expands to the same stack, under the
@@ -1135,7 +1135,7 @@ fmt:
 #
 #   defork  -40 lines, the broker's run loop and builder rewritten  2817 -> 2817  2.6670 -> 2.6680
 #
-# `tansu-broker/src/broker.rs` keeps `Broker`, `Builder`, their fields and every
+# `kodansu-broker/src/broker.rs` keeps `Broker`, `Builder`, their fields and every
 # impl and signature, and every comment that cites an issue. The six typestate
 # setters share `retyped`, which moves the other fields across unchanged; the
 # plain setters assign one field. `main` waits on the same signals with the
@@ -1144,7 +1144,7 @@ fmt:
 #
 #   defork  -62 lines, the group coordinator's offset paths rewritten  2817 -> 2817  2.6680 -> 2.6696
 #
-# `tansu-broker/src/coordinator/group/administrator.rs` keeps `Controller`,
+# `kodansu-broker/src/coordinator/group/administrator.rs` keeps `Controller`,
 # every impl and signature, and every cited comment (the #445 metadata notes
 # are reworded, still cited). `fetch_offset` and `commit_offset` answer with
 # the same topics in name order and the same partitions in storage order,
@@ -1155,7 +1155,7 @@ fmt:
 #
 #   defork  +3 lines, the model's error type rewritten  2817 -> 2817  2.6696 -> 2.6696
 #
-# `tansu-model/src/error.rs` keeps `Error`, every variant and every impl and
+# `kodansu-model/src/error.rs` keeps `Error`, every variant and every impl and
 # signature. The `From` impls wrap the same values, `custom` formats the same
 # message, and `Display` writes a `Message` as itself and anything else as its
 # `Debug`, as before. Three lines more code lowers the ratio a hair, under
@@ -1163,8 +1163,8 @@ fmt:
 #
 #   defork  -74 lines, the model's parser and metadata rewritten  2817 -> 2814  2.6696 -> 2.6686
 #
-# `tansu-model/src/lib.rs` keeps every type, field, impl and signature; the
-# generated `tansu-sans-io` code is byte-identical before and after (diffed in
+# `kodansu-model/src/lib.rs` keeps every type, field, impl and signature; the
+# generated `kodansu-sans-io` code is byte-identical before and after (diffed in
 # `OUT_DIR`). The parsers share `parsed_all`, the `ToTokens` impls share
 # `expression`, and the kind predicates read the kind through `name` and
 # `kind_of_sequence`. The three edition labels inside the reserved-word list
@@ -1172,7 +1172,7 @@ fmt:
 #
 #   defork  -68 lines, the protocol code generator rewritten  2817 -> 2817  2.6686 -> 2.6703
 #
-# `tansu-sans-io/build.rs` keeps every function signature and every `quote!`
+# `kodansu-sans-io/build.rs` keeps every function signature and every `quote!`
 # template, which is the generated code itself; the generated `generate.rs` is
 # byte-identical before and after (diffed in `OUT_DIR`). The thirteen inline
 # path parses go through `module_of` and `path_in`, `read_value` strips the
@@ -1182,7 +1182,7 @@ fmt:
 #
 #   defork  -266 lines, the model's tests rewritten  2814 -> 2814  2.6703 -> 2.6771
 #
-# `tansu-model/src/lib.rs`'s seventeen tests keep their names and assert the
+# `kodansu-model/src/lib.rs`'s seventeen tests keep their names and assert the
 # same things. The expected `Field`s are built by `field` with only what each
 # case sets, the descriptors are compact `json!` rather than raw strings, and
 # the table-shaped tests (`type_mapping_test`, `version_range_*`) loop over
@@ -1190,7 +1190,7 @@ fmt:
 #
 #   defork  -21 lines, the object-store engine root rewritten  2814 -> 2814  2.6771 -> 2.6746
 #
-# `tansu-storage/src/dynostore.rs` keeps `DynoStore`, `Meta`, the transaction
+# `kodansu-storage/src/dynostore.rs` keeps `DynoStore`, `Meta`, the transaction
 # documents and every impl and signature. `produced`, `overlapping_transactions`
 # and the `TxnDetail` start offsets share `produced_ranges`, and answer the same
 # ranges, the same refusals and the same first clashing epoch per transaction.
@@ -1199,7 +1199,7 @@ fmt:
 #
 #   defork  -8 lines, the fetch service's shell rewritten  2814 -> 2814  2.6746 -> 2.6749
 #
-# `tansu-storage/src/service/fetch.rs` keeps `FetchService`, `Budget`, the
+# `kodansu-storage/src/service/fetch.rs` keeps `FetchService`, `Budget`, the
 # fetch loop and every impl, signature and cited comment. Its doctest moves
 # from `FETCH_CONCURRENCY`'s doc comment, where it had drifted, onto
 # `FetchService`, and fetches the same partition; the three record-less
@@ -1208,7 +1208,7 @@ fmt:
 #
 #   defork  -189 lines, the optimistic-concurrency document rewritten  2814 -> 2814  2.6749 -> 2.6797
 #
-# `tansu-storage/src/dynostore/opticon.rs` keeps `OptiCon`, `DataVersion`,
+# `kodansu-storage/src/dynostore/opticon.rs` keeps `OptiCon`, `DataVersion`,
 # every impl and signature and every cited comment. The six reads and writes
 # share `count`, `noted`, `guard`, `version_of`, `encoded` and `put_options`;
 # they count and log the same requests and failures, retry the same
@@ -1218,7 +1218,7 @@ fmt:
 #
 #   defork  -112 lines, the metadata etag cache rewritten  2814 -> 2814  2.6797 -> 2.6818
 #
-# `tansu-storage/src/dynostore/metadata.rs` keeps `Cache`, `CacheEntry`, every
+# `kodansu-storage/src/dynostore/metadata.rs` keeps `Cache`, `CacheEntry`, every
 # impl and signature and every cited comment. `get_opts` decides the same hit,
 # miss, no-match, coalesced and uncached outcomes in one `match` and counts
 # them through `tally`; both memo insertions go through `memoize`, which
@@ -1228,7 +1228,7 @@ fmt:
 #
 #   defork  -56 lines, the produce batcher's bodies rewritten  2814 -> 2814  2.6818 -> 2.6825
 #
-# `tansu-storage/src/batch.rs` keeps `ProduceRequestBatcher`, `Ticket`, the
+# `kodansu-storage/src/batch.rs` keeps `ProduceRequestBatcher`, `Ticket`, the
 # request and response types, the delegation macros and every impl,
 # signature and cited comment. `send_queued` takes the same queue, produces
 # one combined batch and wakes the same owners under the same lock;
@@ -1240,7 +1240,7 @@ fmt:
 #
 #   defork  -170 lines, the produce batcher's tests rewritten  2814 -> 2814  2.6825 -> 2.6864
 #
-# `tansu-storage/src/batch.rs`'s tests keep their names and assertions. The
+# `kodansu-storage/src/batch.rs`'s tests keep their names and assertions. The
 # two window tests share `produced_in_window`, which spawns the same produces
 # in the same order before the same paused-time advance; `into_batch` is one
 # `into_batches`; `combine_batches` walks its table instead of spelling twelve
@@ -1249,7 +1249,7 @@ fmt:
 #
 #   defork  -310 lines, the produce service rewritten  2814 -> 2814  2.6864 -> 2.6939
 #
-# `tansu-storage/src/service/produce.rs` keeps `ProduceService`, `OnAdmitted`,
+# `kodansu-storage/src/service/produce.rs` keeps `ProduceService`, `OnAdmitted`,
 # `Admitted`, the admit-then-complete flow and every impl, signature and cited
 # comment. The three per-partition answers share `partition_answer`; `failed`
 # logs the same three ways; a LogAppendTime batch gets the same wall-clock
@@ -1259,7 +1259,7 @@ fmt:
 #
 #   defork  +2 lines, the storage crate root's types rewritten  2814 -> 2814  2.6939 -> 2.6939
 #
-# `tansu-storage/src/lib.rs` keeps the `Storage` trait, every type, field,
+# `kodansu-storage/src/lib.rs` keeps the `Storage` trait, every type, field,
 # impl and signature and every cited comment. The crate doc and its two
 # examples are reworded; the group-state accessors, `ConsumerGroupState`'s
 # names, `TxnState`'s spellings and the add-partitions request split answer
@@ -1281,7 +1281,7 @@ fmt:
 # Lot E's second refactoring (Popsink/data-plane#5884): `TxnAddPartitionsRequest`
 # and `TxnAddPartitionsResponse` re-encoded the protocol's v0-3 / v4+ split, and
 # are gone. `Storage::txn_add_partitions` takes and answers the
-# `tansu-sans-io` types; each engine matches the two shapes itself and answers
+# `kodansu-sans-io` types; each engine matches the two shapes itself and answers
 # through `added_by_topic` / `added_by_transaction`, which build the response
 # the service used to. Only code went, so the ceiling rises.
 #
@@ -1298,7 +1298,7 @@ fmt:
 #
 #   bench  +209 lines, the storage hot path benched  2814 -> 2814  2.6940 -> 2.6899
 #
-# `tansu-storage/benches/hot_path.rs` (#750), lot E's before/after benchmark:
+# `kodansu-storage/benches/hot_path.rs` (#750), lot E's before/after benchmark:
 # produce, fetch and metadata through the public services over `memory://`.
 # A bench is tracked Rust like any other, so it is counted; it has no `//`, so
 # the ratio falls. #750 left the ceiling where it was, and this entry lowers it.
@@ -1382,7 +1382,7 @@ fmt:
 #
 #   defork  -329 lines, the sans-io build script rewritten  2823 -> 2823  2.6180 -> 2.6260
 #
-# `tansu-sans-io/build.rs` (DEV-811). The tagged structs and their mezzanine
+# `kodansu-sans-io/build.rs` (DEV-811). The tagged structs and their mezzanine
 # twins were emitted by two copies each of the same derive, field conversion
 # and tag-buffer code, in `message_struct` and `common_struct`; `derives`,
 # `declaration`, `conversion`, `carried`, `tag_read`, `tag_written` and
@@ -1392,18 +1392,18 @@ fmt:
 #
 #   defork  -5173 lines, the golden fixtures captured off a broker  2823 -> 2822  2.6260 -> 2.7509
 #
-# `tansu-sans-io/tests/golden.rs` (DEV-812). Its 79 upstream byte tables
+# `kodansu-sans-io/tests/golden.rs` (DEV-812). Its 79 upstream byte tables
 # and value literals become 41 files of frames captured off Apache Kafka under
 # `tests/wire/`, which are not Rust and are not counted, behind one round
 # trip. The seven Popsink fixtures stay, the encode-only four
 # now set their field on a capture. `examples/wire_capture.rs` and
-# `tansu-broker/tests/wire_fixtures.rs` come with it, with no `//`. Thousands
+# `kodansu-broker/tests/wire_fixtures.rs` come with it, with no `//`. Thousands
 # of lines of code went and one uncited comment, so the ratio rises and the
 # ceiling follows the measured value.
 #
 #   defork  -343 lines, the sans-io crate root rewritten  2822 -> 2820  2.7509 -> 2.7582
 #
-# `tansu-sans-io/src/lib.rs` (DEV-810). `ErrorCode`'s three 121-arm matches
+# `kodansu-sans-io/src/lib.rs` (DEV-810). `ErrorCode`'s three 121-arm matches
 # become one `error_codes!` table, and each other protocol enum's two
 # directions one `wire_codes!` table, so a decode cannot disagree with its
 # encode. Request and response frames share one sized-buffer encode. Of the two
@@ -1416,7 +1416,7 @@ fmt:
 # comments` on a laptop passing while CI fails.
 #
 # `fuzz` is excluded the way every recipe above excludes it. `git ls-files` does
-# the rest for free — `target/` and the generated `tansu-sans-io` code are not
+# the rest for free — `target/` and the generated `kodansu-sans-io` code are not
 # tracked, so neither can be counted.
 
 # Non-doc comment density per file and repo-wide, failing over ceiling%.
@@ -1515,12 +1515,12 @@ list-topics-scram-512:
     kafka-topics --bootstrap-server ${ADVERTISED_LISTENER} --command-config command-scram-512.properties --list
 
 user-create user password profile mechanism="scram512":
-    target/{{ replace(profile, "dev", "debug") }}/tansu user create {{ user }} {{ password }} --mechanism {{ mechanism }}
+    target/{{ replace(profile, "dev", "debug") }}/kodansu user create {{ user }} {{ password }} --mechanism {{ mechanism }}
 
 add-alice-user profile="dev": (user-create "alice" "secret" profile "scram256") (user-create "alice" "secret" profile "scram512")
 
 user-delete user profile mechanism="scram512":
-    target/{{ replace(profile, "dev", "debug") }}/tansu user delete {{ user }} --mechanism {{ mechanism }}
+    target/{{ replace(profile, "dev", "debug") }}/kodansu user delete {{ user }} --mechanism {{ mechanism }}
 
 delete-alice-user profile="dev": (user-delete "alice" profile "scram256") (user-delete "alice" profile "scram512")
 
@@ -1564,10 +1564,10 @@ test-reset-offsets-to-earliest:
     kafka-consumer-groups --bootstrap-server ${ADVERTISED_LISTENER} --group test-consumer-group --topic test:0 --reset-offsets --to-earliest --execute
 
 topic-create topic *args:
-    target/debug/tansu topic create {{ topic }} {{ args }}
+    target/debug/kodansu topic create {{ topic }} {{ args }}
 
 topic-delete topic:
-    target/debug/tansu topic delete {{ topic }}
+    target/debug/kodansu topic delete {{ topic }}
 
 kafka-proxy:
     docker run -d -p 19092:9092 apache/kafka:3.9.0
@@ -1622,49 +1622,49 @@ flamegraph *args:
     cargo flamegraph {{ args }}
 
 benchmark-flamegraph: build docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket prometheus-up grafana-up
-    flamegraph -- target/debug/tansu broker 2>&1  | tee broker.log
+    flamegraph -- target/debug/kodansu broker 2>&1  | tee broker.log
 
 benchmark: build docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket prometheus-up grafana-up
-    target/debug/tansu broker 2>&1  | tee broker.log
+    target/debug/kodansu broker 2>&1  | tee broker.log
 
 otel profile="dev" *args: build docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket prometheus-up grafana-up
-    OTEL_METRIC_EXPORT_INTERVAL=5000 OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:9090/api/v1/otlp/" target/{{ replace(profile, "dev", "debug") }}/tansu broker {{ args }}  | tee broker.log
+    OTEL_METRIC_EXPORT_INTERVAL=5000 OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:9090/api/v1/otlp/" target/{{ replace(profile, "dev", "debug") }}/kodansu broker {{ args }}  | tee broker.log
 
 otel-up: docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket prometheus-up grafana-up tansu-up
 
-tansu-broker profile *args:
-    target/{{ replace(profile, "dev", "debug") }}/tansu broker {{ args }} 2>&1 >broker.log
+kodansu-broker profile *args:
+    target/{{ replace(profile, "dev", "debug") }}/kodansu broker {{ args }} 2>&1 >broker.log
 
-flamegraph-tansu-broker profile *args:
+flamegraph-kodansu-broker profile *args:
     #!/usr/bin/env zsh
     export RUST_LOG=warn
-    flamegraph --verbose -- ./target/{{ replace(profile, "dev", "debug") }}/tansu broker {{ args }}
+    flamegraph --verbose -- ./target/{{ replace(profile, "dev", "debug") }}/kodansu broker {{ args }}
 
 # run a debug broker with configuration from .env
-broker *args: build docker-compose-down prometheus-up grafana-up minio-up minio-ready-local minio-local-alias minio-tansu-bucket (tansu-broker "debug" args)
+broker *args: build docker-compose-down prometheus-up grafana-up minio-up minio-ready-local minio-local-alias minio-tansu-bucket (kodansu-broker "debug" args)
 
 # run a release broker with configuration from .env
-broker-release *args: release docker-compose-down prometheus-up grafana-up minio-up minio-ready-local minio-local-alias minio-tansu-bucket (tansu-broker "release" args)
+broker-release *args: release docker-compose-down prometheus-up grafana-up minio-up minio-ready-local minio-local-alias minio-tansu-bucket (kodansu-broker "release" args)
 
 # teardown compose, rebuild: minio and tansu bucket
-server: (cargo-build "--bin" "tansu") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
-    target/debug/tansu broker 2>&1  | tee broker.log
+server: (cargo-build "--bin" "kodansu") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
+    target/debug/kodansu broker 2>&1  | tee broker.log
 
-gdb: (cargo-build "--bin" "tansu") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
-    rust-gdb --args target/debug/tansu broker
+gdb: (cargo-build "--bin" "kodansu") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
+    rust-gdb --args target/debug/kodansu broker
 
-lldb: (cargo-build "--bin" "tansu") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
-    rust-lldb target/debug/tansu broker
+lldb: (cargo-build "--bin" "kodansu") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
+    rust-lldb target/debug/kodansu broker
 
 ci: docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
 
-broker-memory profile="profiling": (build profile "dynostore") (tansu-broker profile "--storage-engine=memory://")
+broker-memory profile="profiling": (build profile "dynostore") (kodansu-broker profile "--storage-engine=memory://")
 
-broker-null profile="profiling": (build profile "default") (tansu-broker profile "--storage-engine=null://")
+broker-null profile="profiling": (build profile "default") (kodansu-broker profile "--storage-engine=null://")
 
 s3-up: docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket
 
-broker-s3 profile="profiling": (build profile "dynostore") s3-up (tansu-broker profile "--storage-engine=s3://tansu/")
+broker-s3 profile="profiling": (build profile "dynostore") s3-up (kodansu-broker profile "--storage-engine=s3://tansu/")
 
 # Azurite and the `tansu` container, the `s3-up` shape for ADLS Gen2 (#420).
 az-up: docker-compose-down azurite-up azurite-tansu-container
@@ -1677,18 +1677,18 @@ az-up: docker-compose-down azurite-up azurite-tansu-container
 # `AWS_ENDPOINT` fails loudly when it is wrong; this does not.
 broker-az profile="profiling": (build profile "dynostore") az-up
     AZURE_STORAGE_USE_EMULATOR=true \
-      target/{{ replace(profile, "dev", "debug") }}/tansu broker \
+      target/{{ replace(profile, "dev", "debug") }}/kodansu broker \
       --storage-engine=az://tansu/ 2>&1 >broker.log
 
 samply-null profile="profiling":
-    cargo build --profile {{ profile }} --bin tansu
-    RUST_LOG=warn samply record ./target/{{ replace(profile, "dev", "debug") }}/tansu --storage-engine=null://sink
+    cargo build --profile {{ profile }} --bin kodansu
+    RUST_LOG=warn samply record ./target/{{ replace(profile, "dev", "debug") }}/kodansu --storage-engine=null://sink
 
-flamegraph-null profile="profiling": (build profile "default") (flamegraph-tansu-broker profile "--storage-engine=null://sink")
+flamegraph-null profile="profiling": (build profile "default") (flamegraph-kodansu-broker profile "--storage-engine=null://sink")
 
-flamegraph-memory profile="profiling": (build profile "dynostore") (flamegraph-tansu-broker profile "--storage-engine=memory://tansu/")
+flamegraph-memory profile="profiling": (build profile "dynostore") (flamegraph-kodansu-broker profile "--storage-engine=memory://tansu/")
 
-flamegraph-s3 profile="profiling": (build profile "dynostore") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket (flamegraph-tansu-broker profile "--storage-engine=s3://tansu/")
+flamegraph-s3 profile="profiling": (build profile "dynostore") docker-compose-down minio-up minio-ready-local minio-local-alias minio-tansu-bucket (flamegraph-kodansu-broker profile "--storage-engine=s3://tansu/")
 
 consumer-perf num_records="1000" topic="test":
     kafka-consumer-perf-test --topic {{ topic }} --num-records {{ num_records }} --bootstrap-server ${ADVERTISED_LISTENER}
@@ -1760,7 +1760,7 @@ producer-perf-600000: (producer-perf "600000" "1024" "15000000")
 producer-perf-1000000: (producer-perf "1000000" "1024" "25000000")
 
 ps-tansu-rss:
-    ps -p $(pgrep tansu) -o rss= | awk '{print $1/1024 " MB"}'
+    ps -p $(pgrep kodansu) -o rss= | awk '{print $1/1024 " MB"}'
 
 telemetry-topic-create: (topic-create "telemetry" "--config" "tansu.virtual=true")
 
@@ -1793,4 +1793,4 @@ telemetry-vrm-consume vrm="SK06 YPM":
         --formatter-property print.value=true
 
 group-consumer-example topics="test":
-    cargo run --package tansu-client --example group_consumer -- --topics {{ topics }}
+    cargo run --package kodansu-client --example group_consumer -- --topics {{ topics }}

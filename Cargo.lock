@@ -1072,8 +1072,8 @@ name = "fuzz"
 version = "1.0.0-alpha.22"
 dependencies = [
  "bytes",
+ "kodansu-sans-io",
  "libfuzzer-sys",
- "tansu-sans-io",
 ]
 
 [[package]]
@@ -1804,6 +1804,238 @@ dependencies = [
  "futures-util",
  "once_cell",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kodansu"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "dotenv",
+ "kodansu-broker",
+ "kodansu-cli",
+ "kodansu-sans-io",
+ "kodansu-storage",
+ "tikv-jemallocator",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "kodansu-auth"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "bytes",
+ "kodansu-sans-io",
+ "kodansu-storage",
+ "rama",
+ "rsasl",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "kodansu-broker"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "cached",
+ "console",
+ "futures",
+ "humantime",
+ "indicatif",
+ "kodansu-auth",
+ "kodansu-client",
+ "kodansu-sans-io",
+ "kodansu-service",
+ "kodansu-storage",
+ "object_store",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry-semantic-conventions",
+ "opentelemetry_sdk",
+ "pretty_assertions",
+ "rama",
+ "rand 0.10.1",
+ "rcgen",
+ "regex",
+ "rsasl",
+ "rustls",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tikv-jemalloc-ctl",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "kodansu-cli"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "dotenv",
+ "human-units",
+ "humantime",
+ "kodansu-broker",
+ "kodansu-client",
+ "kodansu-sans-io",
+ "kodansu-service",
+ "kodansu-storage",
+ "owo-colors",
+ "pbkdf2",
+ "rand 0.10.1",
+ "rcgen",
+ "regex",
+ "rustls",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "kodansu-client"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "anyhow",
+ "backoff",
+ "bytes",
+ "clap",
+ "deadpool",
+ "dotenv",
+ "humantime",
+ "kodansu-sans-io",
+ "kodansu-service",
+ "opentelemetry",
+ "opentelemetry-semantic-conventions",
+ "rama",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "kodansu-model"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "convert_case",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "serde",
+ "serde_json",
+ "syn",
+ "tracing",
+]
+
+[[package]]
+name = "kodansu-sans-io"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "bytes",
+ "convert_case",
+ "crc-fast",
+ "criterion",
+ "flate2",
+ "glob",
+ "kodansu-model",
+ "lz4",
+ "pretty_assertions",
+ "prettyplease",
+ "proc-macro2",
+ "proptest",
+ "quote",
+ "rama",
+ "serde",
+ "serde_json",
+ "snap",
+ "syn",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+ "zstd",
+]
+
+[[package]]
+name = "kodansu-service"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "bytes",
+ "futures",
+ "indicatif",
+ "kodansu-auth",
+ "kodansu-sans-io",
+ "nanoid",
+ "opentelemetry",
+ "opentelemetry-semantic-conventions",
+ "opentelemetry_sdk",
+ "rama",
+ "rand 0.10.1",
+ "rsasl",
+ "socket2 0.6.3",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "kodansu-storage"
+version = "1.0.0-alpha.22"
+dependencies = [
+ "assert_matches",
+ "async-trait",
+ "bytes",
+ "cached",
+ "chrono",
+ "console",
+ "criterion",
+ "dotenv",
+ "futures",
+ "governor",
+ "human-units",
+ "indicatif",
+ "kodansu-sans-io",
+ "lz4",
+ "object_store",
+ "opentelemetry",
+ "opentelemetry-semantic-conventions",
+ "opentelemetry_sdk",
+ "pretty_assertions",
+ "rama",
+ "rand 0.10.1",
+ "rsasl",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3678,238 +3910,6 @@ name = "tagptr"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
-
-[[package]]
-name = "tansu"
-version = "1.0.0-alpha.22"
-dependencies = [
- "dotenv",
- "tansu-broker",
- "tansu-cli",
- "tansu-sans-io",
- "tansu-storage",
- "tikv-jemallocator",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "tansu-auth"
-version = "1.0.0-alpha.22"
-dependencies = [
- "bytes",
- "rama",
- "rsasl",
- "tansu-sans-io",
- "tansu-storage",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "tansu-broker"
-version = "1.0.0-alpha.22"
-dependencies = [
- "anyhow",
- "async-trait",
- "bytes",
- "cached",
- "console",
- "futures",
- "humantime",
- "indicatif",
- "object_store",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
- "pretty_assertions",
- "rama",
- "rand 0.10.1",
- "rcgen",
- "regex",
- "rsasl",
- "rustls",
- "serde_json",
- "sha2",
- "tansu-auth",
- "tansu-client",
- "tansu-sans-io",
- "tansu-service",
- "tansu-storage",
- "thiserror",
- "tikv-jemalloc-ctl",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "tansu-cli"
-version = "1.0.0-alpha.22"
-dependencies = [
- "anyhow",
- "bytes",
- "clap",
- "dotenv",
- "human-units",
- "humantime",
- "owo-colors",
- "pbkdf2",
- "rand 0.10.1",
- "rcgen",
- "regex",
- "rustls",
- "serde_json",
- "sha2",
- "tansu-broker",
- "tansu-client",
- "tansu-sans-io",
- "tansu-service",
- "tansu-storage",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "tansu-client"
-version = "1.0.0-alpha.22"
-dependencies = [
- "anyhow",
- "backoff",
- "bytes",
- "clap",
- "deadpool",
- "dotenv",
- "humantime",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "rama",
- "tansu-sans-io",
- "tansu-service",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "url",
-]
-
-[[package]]
-name = "tansu-model"
-version = "1.0.0-alpha.22"
-dependencies = [
- "convert_case",
- "proc-macro2",
- "quote",
- "regex",
- "serde",
- "serde_json",
- "syn",
- "tracing",
-]
-
-[[package]]
-name = "tansu-sans-io"
-version = "1.0.0-alpha.22"
-dependencies = [
- "bytes",
- "convert_case",
- "crc-fast",
- "criterion",
- "flate2",
- "glob",
- "lz4",
- "pretty_assertions",
- "prettyplease",
- "proc-macro2",
- "proptest",
- "quote",
- "rama",
- "serde",
- "serde_json",
- "snap",
- "syn",
- "tansu-model",
- "thiserror",
- "tracing",
- "tracing-subscriber",
- "zstd",
-]
-
-[[package]]
-name = "tansu-service"
-version = "1.0.0-alpha.22"
-dependencies = [
- "bytes",
- "futures",
- "indicatif",
- "nanoid",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
- "rama",
- "rand 0.10.1",
- "rsasl",
- "socket2 0.6.3",
- "tansu-auth",
- "tansu-sans-io",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "url",
-]
-
-[[package]]
-name = "tansu-storage"
-version = "1.0.0-alpha.22"
-dependencies = [
- "assert_matches",
- "async-trait",
- "bytes",
- "cached",
- "chrono",
- "console",
- "criterion",
- "dotenv",
- "futures",
- "governor",
- "human-units",
- "indicatif",
- "lz4",
- "object_store",
- "opentelemetry",
- "opentelemetry-semantic-conventions",
- "opentelemetry_sdk",
- "pretty_assertions",
- "rama",
- "rand 0.10.1",
- "rsasl",
- "serde",
- "serde_json",
- "sha2",
- "tansu-sans-io",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
-]
 
 [[package]]
 name = "tempfile"

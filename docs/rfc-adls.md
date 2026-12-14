@@ -1,7 +1,7 @@
 # RFC: an ADLS Gen2 store, not an S3 proxy
 
 **Status:** draft, revision 2 — for iteration
-**Scope:** add a third real object-store backend to `tansu-storage`, alongside
+**Scope:** add a third real object-store backend to `kodansu-storage`, alongside
 `s3://` and `gs://`, speaking Azure's own REST API against **Azure Data Lake
 Storage Gen2** (Blob Storage with hierarchical namespace enabled).
 **Non-goal:** running Kodansu against an S3-compatible gateway in front of ADLS.
@@ -24,11 +24,11 @@ Storage Gen2** (Blob Storage with hierarchical namespace enabled).
 
 The S3-compatible front ends for Azure (MinIO gateway — archived; third-party
 shims) all fail on the same axis: this fork's object layout is **create-only and
-CAS-driven**, not read-mostly. `tansu-storage/src/dynostore.rs` issues 11
+CAS-driven**, not read-mostly. `kodansu-storage/src/dynostore.rs` issues 11
 `PutMode::Create` and 4 `PutMode::Update` calls, and the group coordinator, the
 segment sequence allocator and the maintenance lease are all written against the
 *error class* a losing writer gets back (`docs/testing.md`,
-`tansu-storage/tests/conditional_put.rs`).
+`kodansu-storage/tests/conditional_put.rs`).
 
 A gateway has to translate `If-None-Match: *` and `If-Match: <etag>` onto Azure
 semantics faithfully, on every path, forever. When it doesn't, the symptom is not
@@ -61,7 +61,7 @@ Two consequences worth stating plainly:
 - The S3 arm needs `with_conditional_put(S3ConditionalPut::ETagMatch)`
   (`lib.rs:2770`) to opt into semantics Azure has had since 2009. No such flag
   here.
-- The GCS arm needs a whole per-object rate limiter (`tansu-storage/src/gcs/limit.rs`,
+- The GCS arm needs a whole per-object rate limiter (`kodansu-storage/src/gcs/limit.rs`,
   ~1 write/s/object, #13). Azure's per-blob ceiling is ~500 req/s, three orders
   of magnitude higher. **Do not copy the `gs` arm's `PutRateLimiter`.**
 

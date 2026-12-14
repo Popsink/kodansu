@@ -1,9 +1,9 @@
 # Renaming `tansu` → `kodansu`
 
-The product is already called Kodansu in prose. This document is about the other
-half: the binary, the crates, the image, the metric names and the object keys,
-which are all still spelled `tansu`. It is a checklist, ordered so that the
-breaking things are decided before anything is typed.
+The product is called Kodansu in prose, and since DEV-528 the binary and the crates
+are `kodansu` too. This document is about what is still spelled `tansu`: the image,
+the metric names, the OTLP service name and the object keys. It is a checklist,
+ordered so that the breaking things are decided before anything is typed.
 
 The rename is ~1140 occurrences of the string across ~180 Rust files plus the
 build and ops surface. Almost all of that is mechanical. What follows is the part
@@ -32,13 +32,14 @@ production without producing a compile error, a failing test or a red CI job.
 
 ## 1. Cargo / crate identity
 
-- [ ] `Cargo.toml` workspace `members` — 9 directory names.
-- [ ] `Cargo.toml` `[workspace.dependencies]` — 8 `tansu-* = { path = … }` entries (the binary crate `tansu` has none: nothing depends on it).
-- [ ] Each `*/Cargo.toml`: `name`, and every `tansu-*.workspace = true` dependency line.
-- [ ] Rename the 9 crate directories themselves.
-- [ ] Rust module paths: `use tansu_storage::…` → `use kodansu_storage::…` across ~180 files.
-- [ ] `tansu/src/bin/tansu.rs` — the file name *is* the binary name. Rename the file,
-      or add an explicit `[[bin]] name = …`.
+- [x] `Cargo.toml` workspace `members` — 9 directory names.
+- [x] `Cargo.toml` `[workspace.dependencies]` — 8 `tansu-* = { path = … }` entries (the binary crate `tansu` has none: nothing depends on it).
+- [x] Each `*/Cargo.toml`: `name`, and every `tansu-*.workspace = true` dependency line.
+- [x] Rename the 9 crate directories themselves.
+- [x] Rust module paths: `use tansu_storage::…` → `use kodansu_storage::…` across ~180 files.
+- [x] `tansu/src/bin/tansu.rs` — the file name *is* the binary name. Rename the file,
+      or add an explicit `[[bin]] name = …`. **Done** (DEV-528): the file is
+      `kodansu/src/bin/kodansu.rs`, so the binary is `kodansu`.
 - [x] `workspace.package.authors` — **done** (#541): set to `["Popsink SAS"]`. The
       parenthetical here used to read "the Apache-2.0 headers already carry that",
       which was the assumption #541 disproved: the headers carried upstream's notice
@@ -69,20 +70,28 @@ The mechanical part is one `fd`/`sd` pass plus `cargo fmt`; `cargo check --works
 
 ## 2. Build, image, CI
 
-- [ ] `Dockerfile` — four references to the binary: `xx-cargo build --bin tansu`,
+- [x] `Dockerfile` — four references to the binary: `xx-cargo build --bin tansu`,
       `xx-verify … /release/tansu`, `cp … /release/tansu /image`, and
-      `ENTRYPOINT ["/tansu"]`.
+      `ENTRYPOINT ["/tansu"]`. **Done** (DEV-528): it builds and runs `/kodansu`,
+      and keeps `/tansu` as a symlink to it, so a manifest that names the
+      entrypoint itself rather than taking the image's keeps working. The link goes
+      with step 4.
 - [ ] `.github/workflows/publish.yml` — `IMAGE: ghcr.io/popsink/tansu`. The comment
       above it explains the hardcoded lowercase org; keep the comment accurate.
-- [ ] `justfile` — ~50 occurrences: `target/{profile}/tansu` paths, the
+- [x] `justfile` — ~50 occurrences: `target/{profile}/tansu` paths, the
       `docker-build` tags, the `tansu-broker` / `tansu-up` / `minio-tansu-bucket`
-      recipe names, `--storage-engine=s3://tansu/`.
+      recipe names, `--storage-engine=s3://tansu/`. **Done** (DEV-528) for the
+      binary paths and the crate-named recipes; the image tag, the compose service,
+      the bucket and the `tansu-up` / `minio-tansu-bucket` recipes follow the image
+      and the bucket, not the binary, and were left.
 - [ ] `compose.yaml` — the `tansu:` service name and `${TANSU_IMAGE}`.
-- [ ] `example.env` — `TANSU_IMAGE`, `CLUSTER_ID`, `STORAGE_ENGINE`, and the
+- [x] `example.env` — `TANSU_IMAGE`, `CLUSTER_ID`, `STORAGE_ENGINE`, and the
       `RUST_LOG=warn,tansu_broker=debug,tansu_storage=debug` targets (these are
       **crate names**, so they break the moment the crates are renamed and they
-      break *quietly* — logging just goes silent).
-- [ ] `logs/tansu-*/` — five tracked directories, one per crate that logs. Tests write to
+      break *quietly* — logging just goes silent). **Done** (DEV-528) for the
+      `RUST_LOG` targets, here and in the workflows; `TANSU_IMAGE`, `CLUSTER_ID`
+      and `STORAGE_ENGINE` are §0 decisions and were left.
+- [x] `logs/tansu-*/` — five tracked directories, one per crate that logs. Tests write to
       `../logs/{CARGO_PKG_NAME}/…`, so a renamed crate needs its directory renamed
       too or every test in it fails on a missing path.
 - [ ] `.github/workflows/ci.yml` is disabled and is upstream's; it still carries
@@ -90,7 +99,7 @@ The mechanical part is one `fd`/`sd` pass plus `cargo fmt`; `cargo check --works
       gate. Delete it rather than renaming it.
 - [ ] Branch protection requires the check named `test`. Renaming a job renames the
       required check; update the protection rule in the same change.
-- [ ] `codebook.toml` / `typos.toml` — `typos.toml` excludes `tansu-sans-io/message`.
+- [x] `codebook.toml` / `typos.toml` — `typos.toml` excludes `tansu-sans-io/message`.
 
 ## 3. Observability
 
@@ -101,11 +110,16 @@ The mechanical part is one `fd`/`sd` pass plus `cargo fmt`; `cargo check --works
       **See §0 — the recommendation is to defer this.** If it goes ahead, the
       dual-emit window (both names for one release) is what makes it survivable.
 - [ ] `etc/grafana/dashboards/home.json` — 20 PromQL expressions.
-- [ ] OTLP `service.name` is `env!("CARGO_PKG_NAME")` in `tansu-broker/src/otel.rs`
-      and `tansu-broker/src/lib.rs`. Renaming the crate renames the service —
-      intended, but it must land with the collector/Jaeger-side filters.
-- [ ] `tansu-cli/src/cli/user.rs` sets the Kafka `client_id` from `CARGO_PKG_NAME`.
-      Cosmetic, but it shows up in broker-side logs.
+- [ ] OTLP `service.name` was `env!("CARGO_PKG_NAME")` in `tansu-broker/src/otel.rs`,
+      so renaming the crate would have renamed the service. DEV-528 pinned it to
+      the literal `tansu-broker` (`SERVICE_NAME` in `kodansu-broker/src/otel.rs`);
+      renaming it is now a one-line change that must land with the
+      collector/Jaeger-side filters. The meters' instrumentation scope
+      (`otel_scope_name`) did follow the crates to `kodansu-*`: no dashboard,
+      alert or collector rule in this repo selects on it.
+- [x] `tansu-cli/src/cli/user.rs` sets the Kafka `client_id` from `CARGO_PKG_NAME`.
+      Cosmetic, but it shows up in broker-side logs. It reads `kodansu-cli` since
+      DEV-528.
 
 ## 4. The object store is the expensive one
 
@@ -134,6 +148,11 @@ lockstep and need to be in the same rollout:
 
 - [ ] namespaces `tansu-external`, `tansu-maintain`
 - [ ] container name `tansu` (`kubectl logs -c tansu` and anything scripted on it)
+- [ ] `RUST_LOG` in every manifest and values file: a `tansu_broker=debug` target
+      stopped matching anything when DEV-528 renamed the crates, and a filter
+      that matches nothing is not an error — those modules just fall back to the
+      default level. Search for `tansu_` in `RUST_LOG` values and rewrite them to
+      `kodansu_` when the image carrying this rename rolls out.
 - [ ] image tag, the otel-collector sidecar's `service.name` relabelling
 - [ ] ~~`GROUP_FORWARD_PEER_DNS` — the headless Service name~~ — **no longer applies
       to a 1.0 fleet.** Forward-to-owner coordination was deleted in #360, and the
@@ -166,14 +185,16 @@ lockstep and need to be in the same rollout:
       touched none of them. The two registry paths (`ghcr.io/popsink/tansu` and the
       `onprem/tansu` the data-plane chart pulls) plus
       `infra-terraform/.github/scripts/test_sync_images.py` belong to §7 step 3.
-- [ ] `README.md` — nine of the ten crate READMEs are **symlinks to it**
+- [x] `README.md` — nine of the ten crate READMEs are **symlinks to it**
       (`tansu-auth` has none), so there is one file to edit, not ten — and the
       symlinks are relative, so renaming the crate directories keeps them valid.
       Its links are all correct today; what changes at
       rename time is the body: the `tansu` command examples, the subcommand table,
       the `[kodansu-issues]` target, and the "On the name" paragraph at the bottom,
       which exists only to explain this gap and should be deleted when it closes.
-- [ ] `CLAUDE.md` — the "the binary, the crates and the container image are all still
+      **Done** (DEV-528) for the commands; "On the name" now lists only what is
+      left, and goes when the image does.
+- [x] `CLAUDE.md` — the "the binary, the crates and the container image are all still
       named `tansu`" paragraph, and the crate table.
 - [ ] `docs/*.md` — `docs/testing.md` and `docs/storage-tuning.md` name crates and
       the `s3://tansu/` URL.
@@ -191,8 +212,9 @@ lockstep and need to be in the same rollout:
 2. **Done — GitHub repo rename** and the README/CLAUDE.md prose. Moved ahead of the
    code because it is independent of all of it: no image path, no manifest and no
    crate name refers to the repository. See [§6](#6-repository-and-docs).
-3. **PR — crates, binary, modules, logs dirs, justfile, Dockerfile.** Pure
-   compile-time; CI proves it. The image keeps its old name.
+3. **Done (DEV-528) — crates, binary, modules, logs dirs, justfile, Dockerfile.**
+   Pure compile-time; CI proves it. The image keeps its old name, and
+   `service.name` is pinned so the crate rename does not carry it along.
 4. **PR — image and manifests.** Push both tags for one release, then drop the old.
 5. **PR — the `tansu:` Helm values key in `Popsink/data-plane`,** read both for one
    release before dropping the old one. This is the only step with a failure mode

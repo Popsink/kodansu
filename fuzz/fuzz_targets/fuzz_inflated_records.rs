@@ -21,8 +21,8 @@
 
 #![no_main]
 use bytes::Bytes;
+use kodansu_sans_io::record::{Record, deflated};
 use libfuzzer_sys::fuzz_target;
-use tansu_sans_io::record::{Record, deflated};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(batch) = deflated::Batch::try_from(Bytes::copy_from_slice(data)) {

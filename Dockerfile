@@ -26,12 +26,15 @@ ADD / /usr/src/
 
 ARG TARGETPLATFORM
 RUN xx-apk add --no-cache musl-dev zlib-dev zlib-static gcc
-RUN xx-cargo build --bin tansu --all-features --release --target-dir ./build
-RUN xx-verify --static ./build/$(xx-cargo --print-target-triple)/release/tansu
+RUN xx-cargo build --bin kodansu --all-features --release --target-dir ./build
+RUN xx-verify --static ./build/$(xx-cargo --print-target-triple)/release/kodansu
 
+# `/tansu` is the binary's name before DEV-528 renamed it, kept as a link for
+# any manifest that names the entrypoint itself rather than taking the image's.
 RUN <<EOF
 mkdir -p /image/schema /image/data /image/tmp /image/etc/ssl
-cp -v build/$(xx-cargo --print-target-triple)/release/tansu /image
+cp -v build/$(xx-cargo --print-target-triple)/release/kodansu /image
+ln -sv kodansu /image/tansu
 cp -v LICENSE /image
 cp -rv /etc/ssl /image/etc
 EOF
@@ -39,5 +42,5 @@ EOF
 FROM scratch
 COPY --from=builder /image /
 ENV TMP=/tmp
-ENTRYPOINT ["/tansu"]
+ENTRYPOINT ["/kodansu"]
 CMD ["broker"]

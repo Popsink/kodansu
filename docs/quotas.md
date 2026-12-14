@@ -99,7 +99,7 @@ So that a broker with no control plane in front of it is still protected by
 something:
 
 ```shell
-tansu broker --authentication \
+kodansu broker --authentication \
   --quota-producer-byte-rate 1048576 \
   --quota-consumer-byte-rate 4194304 \
   --quota-request-rate 500
@@ -188,7 +188,7 @@ replica does not know its peers exist, which is the whole of #360.
 So a fleet-wide *intent* is expressed by declaring how many replicas there are:
 
 ```shell
-tansu broker --authentication --quota-fleet-size 8 --quota-producer-byte-rate 8388608
+kodansu broker --authentication --quota-fleet-size 8 --quota-producer-byte-rate 8388608
 ```
 
 Every replica then enforces 1 MiB/s, and a fleet of eight allows 8 MiB/s. This

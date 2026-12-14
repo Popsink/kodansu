@@ -106,7 +106,7 @@ The invariant that follows — *every `Version` handed to a conditional update c
 from a GET or a PUT of that object, never from a listing* — holds, and
 `dynostore::tests::gcs_generation` is what keeps it holding. A listed
 `ObjectMeta` carries an etag and no generation on every backend, so it looks like
-a usable version and is not one here. See `tansu-storage/src/os.rs`.
+a usable version and is not one here. See `kodansu-storage/src/os.rs`.
 
 **Observed** against `object_store` 0.14.1's source and modelled over `InMemory`.
 Not observed against a bucket.
@@ -138,7 +138,7 @@ others wait for it. The election is decided from the persisted documents, so
 every replica reaches the same verdict, and it is bounded — a member that waits
 two seconds for a peer that never writes admits itself, which is the old
 behaviour arrived at late rather than never. Measured through `Controller::join`
-over this exact store shape (`tansu-broker/tests/group_formation_cap.rs`): **two
+over this exact store shape (`kodansu-broker/tests/group_formation_cap.rs`): **two
 writes and 4.2 s for 16 members**, three seconds of which is the join window
 every group pays on every backend.
 
@@ -159,7 +159,7 @@ offsets is in flight at a time, and the commits that arrive meanwhile are
 written together by the next one (`dynostore/commits.rs`). A burst of any
 size costs two writes: **~2.1 s for 16 members or for 128**, and 6.2 s for
 three replicas and 48 members, which still meet each other in the CAS.
-Measured in `tansu-storage/tests/offset_commit_cap.rs` over the same
+Measured in `kodansu-storage/tests/offset_commit_cap.rs` over the same
 `InMemory` model, so it says nothing about request latency or a real `429`.
 
 **Observed against a bucket** on 2026-11-23 (Standard, europe-west1, soft
@@ -385,5 +385,5 @@ What can be run without a bucket:
 
 ```shell
 just test-gcs   # the per-object write cap and the read-path shape, over InMemory
-cargo nextest run -p tansu-storage -E 'test(gcs_generation)'   # GCS CAS semantics
+cargo nextest run -p kodansu-storage -E 'test(gcs_generation)'   # GCS CAS semantics
 ```

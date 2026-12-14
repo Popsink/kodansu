@@ -183,7 +183,7 @@ specified in [docs/virtual-topics-format.md](docs/virtual-topics-format.md); the
 design rationale and the leaseless arbiter are in
 [docs/design-multiwriter-segments.md](docs/design-multiwriter-segments.md).
 
-`tansu audit` reads a bucket — or an offline copy of one — through that same contract
+`kodansu audit` reads a bucket — or an offline copy of one — through that same contract
 and reports the offsets its segments **cannot** serve. Corruption counters measure
 reads that met damage; they cannot measure records that are no longer there to be
 read, and the surviving objects stay byte-perfect either way. See
@@ -194,7 +194,7 @@ read, and the surviving objects stay byte-perfect either way. See
 The broker subcommand is the default, and every option has a default:
 
 ```shell
-tansu
+kodansu
 ```
 
 The options that matter in a deployment, each with its environment variable:
@@ -284,9 +284,9 @@ To retain forever, say so explicitly:
 ### Topics
 
 ```shell
-tansu topic create taxi --partitions 3
-tansu topic list
-tansu topic delete taxi
+kodansu topic create taxi --partitions 3
+kodansu topic list
+kodansu topic delete taxi
 ```
 
 `--config key=value` may be repeated to set topic configuration at creation.
@@ -298,8 +298,8 @@ SASL/SCRAM. Credentials are administered over the Kafka `AlterUserScramCredentia
 API:
 
 ```shell
-tansu user create alice hunter2 --mechanism scram512
-tansu user delete alice --mechanism scram512
+kodansu user create alice hunter2 --mechanism scram512
+kodansu user delete alice --mechanism scram512
 ```
 
 `scram256` and `scram512` are supported; `scram512` is the default.
@@ -311,7 +311,7 @@ what SCRAM checks a proof against, never the password — but it is still enough
 to impersonate the user, so **the bucket's access control is what protects it**,
 exactly as it is for the committed offsets beside it.
 
-> **Create the first users before turning `--authentication` on.** `tansu user`
+> **Create the first users before turning `--authentication` on.** `kodansu user`
 > speaks plaintext and has no SASL options, so it cannot talk to a broker that
 > is already refusing unauthenticated clients — and a broker with authentication
 > on and no users is one nobody can connect to. Start the cluster without the
@@ -517,12 +517,12 @@ just grafana-ui   # opens http://localhost:3000
 | [docs/gcs.md](docs/gcs.md) | Running on Google Cloud Storage: the bucket settings that are part of the contract, and what GCS does that S3 does not |
 | [docs/adls.md](docs/adls.md) | Running on Azure Data Lake Storage Gen2: the URL, credentials, the account settings that are part of the contract |
 | [docs/virtual-topics-format.md](docs/virtual-topics-format.md) | The segment frame and footer — the contract for external S3-direct readers |
-| [docs/segment-audit.md](docs/segment-audit.md) | `tansu audit`: measuring, offline, the offsets a bucket's segments cannot serve |
+| [docs/segment-audit.md](docs/segment-audit.md) | `kodansu audit`: measuring, offline, the offsets a bucket's segments cannot serve |
 | [docs/design-multiwriter-segments.md](docs/design-multiwriter-segments.md) | Why the create-only segment sequence is the offset arbiter |
 | [docs/migration-scos.md](docs/migration-scos.md) | Operator runbook for the lease → leaseless cutover (historical) |
 | [docs/sarama.md](docs/sarama.md) | Driving the broker with the Go Sarama client |
 | [docs/copyright.md](docs/copyright.md) | Which copyright notice each file carries and why: the fork-point classification, the rewritten-in-place rule, and what CI enforces |
-| [docs/rename-kodansu.md](docs/rename-kodansu.md) | Checklist for closing the `tansu` → `kodansu` gap described below |
+| [docs/rename-kodansu.md](docs/rename-kodansu.md) | Checklist for the `tansu` names still left, and why each is left |
 | [CLAUDE.md](CLAUDE.md) | Repository layout, crate roles, build and test invocations |
 
 ## Development
@@ -557,11 +557,12 @@ recorded in [copyright.toml](copyright.toml) and enforced on every pull request;
 reasoning is in [docs/copyright.md](docs/copyright.md).
 
 **On the name:** the repository is now `Popsink/kodansu`, and GitHub redirects the
-old path indefinitely. The binary, the crates and the container image are all still
-called `tansu` (`ghcr.io/popsink/tansu`) — a container image's name does not follow
-the repository it was built from, and renaming those is a separate change that
-breaks every manifest referring to them. [docs/rename-kodansu.md](docs/rename-kodansu.md)
-is the checklist for closing the rest of the gap.
+old path indefinitely. The binary and the crates are `kodansu`; the container image
+is still `ghcr.io/popsink/tansu` (with a `/tansu` link to the binary inside it), and
+so are the `tansu_*` metric names and the `tansu-broker` OTLP service name. Each of
+those is a contract with a deployment, a dashboard or a collector that breaks
+without an error when renamed, so each moves on its own.
+[docs/rename-kodansu.md](docs/rename-kodansu.md) is the checklist for the rest.
 
 [apache-license]: https://www.apache.org/licenses/LICENSE-2.0
 [aws-s3]: https://en.wikipedia.org/wiki/Amazon_S3

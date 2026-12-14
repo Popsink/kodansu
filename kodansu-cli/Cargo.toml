@@ -1,0 +1,65 @@
+[package]
+name = "kodansu-cli"
+description = "Tansu CLI"
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+include.workspace = true
+keywords.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Forwards, rather than being a bare marker: the `audit` subcommand is
+# `kodansu-storage`'s object-store audit, so enabling this feature here without
+# enabling it there leaves the subcommand referring to types that are not built.
+dynostore = ["kodansu-broker/dynostore", "kodansu-storage/dynostore"]
+
+[dependencies]
+bytes.workspace = true
+clap.workspace = true
+dotenv.workspace = true
+human-units.workspace = true
+humantime.workspace = true
+owo-colors.workspace = true
+pbkdf2.workspace = true
+rand.workspace = true
+regex.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+kodansu-broker.workspace = true
+kodansu-client.workspace = true
+kodansu-sans-io.workspace = true
+kodansu-storage.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# A throwaway self-signed certificate for the `--cert`/`--key` tests (#358),
+# on the same terms as `kodansu-broker`'s TLS suite: no key material in the
+# tree, and nothing to expire.
+rcgen.workspace = true
+
+# `--pipeline-depth`'s default is the connection loop's constant, asserted
+# rather than restated (#588).
+kodansu-service.workspace = true
+
+tempfile.workspace = true
+tokio-util.workspace = true
+
+# `tests/topic.rs`, the suite `tansu-topic` brought with it when it was folded
+# in here (Popsink/data-plane#5881): `anyhow` for its `Result`, and the object
+# store asked for directly, since that suite starts a broker over `memory://`
+# whether or not this crate's `dynostore` feature is on.
+anyhow.workspace = true
+kodansu-broker = { workspace = true, features = ["dynostore"] }
+kodansu-storage = { workspace = true, features = ["dynostore"] }
