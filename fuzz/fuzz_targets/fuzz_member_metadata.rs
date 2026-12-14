@@ -17,5 +17,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|input: &[u8]| {
-    _ = tansu_sans_io::consumer::MemberMetadata::try_from(bytes::Bytes::from(input.to_vec()));
+    _ = kodansu_sans_io::consumer::MemberMetadata::try_from(bytes::Bytes::from(input.to_vec()));
 });

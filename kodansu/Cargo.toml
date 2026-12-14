@@ -1,0 +1,28 @@
+[package]
+name = "kodansu"
+description = "Apache Kafka compatible broker backed by an object store (S3, GCS or memory)"
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+include.workspace = true
+keywords.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dotenv.workspace = true
+kodansu-broker = { workspace = true, default-features = false, optional = true }
+kodansu-cli = { workspace = true, default-features = false, optional = true }
+kodansu-sans-io.workspace = true
+kodansu-storage = { workspace = true, default-features = false, optional = true }
+tikv-jemallocator.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[features]
+default = ["dynostore"]
+dynostore = ["dep:kodansu-broker", "dep:kodansu-cli", "dep:kodansu-storage", "kodansu-broker/dynostore", "kodansu-cli/dynostore", "kodansu-storage/dynostore"]

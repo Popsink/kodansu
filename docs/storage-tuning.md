@@ -246,9 +246,9 @@ from the buffer being keyed by prefix; it has not been measured.
 #### Backfill mode moves the ceiling out of reach
 
 A batch of **at least 1 000 records** (`PREFIX_BACKFILL_MIN_RECORDS`,
-`tansu-storage/src/dynostore.rs`) marks its window as backfill when it is
+`kodansu-storage/src/dynostore.rs`) marks its window as backfill when it is
 admitted, and a backfill window's triggers relax in `flush_thresholds`
-(`tansu-storage/src/dynostore/coalesce.rs`): the byte trigger becomes
+(`kodansu-storage/src/dynostore/coalesce.rs`): the byte trigger becomes
 `max(coalesce_bytes, 32 MiB)` (`BACKFILL_COALESCE_BYTES`), and the count
 trigger moves past the 100 000-record cap (`COALESCE_MAX_RECORDS`), which is
 left as the only other limit. That was designed for bulk backfill (#90), where

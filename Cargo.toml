@@ -2,15 +2,15 @@
 resolver = "3"
 members = [
     "fuzz",
-    "tansu",
-    "tansu-auth",
-    "tansu-broker",
-    "tansu-cli",
-    "tansu-client",
-    "tansu-model",
-    "tansu-sans-io",
-    "tansu-service",
-    "tansu-storage",
+    "kodansu",
+    "kodansu-auth",
+    "kodansu-broker",
+    "kodansu-cli",
+    "kodansu-client",
+    "kodansu-model",
+    "kodansu-sans-io",
+    "kodansu-service",
+    "kodansu-storage",
 ]
 
 [workspace.package]
@@ -111,14 +111,14 @@ sha2 = "0.10.9"
 snap = "1.1.1"
 socket2 = { version = "0.6", features = ["all"] }
 syn = { version = "2.0", features = ["full"] }
-tansu-auth = { version = "1.0.0-alpha.1", path = "tansu-auth", default-features = false }
-tansu-broker = { version = "1.0.0-alpha.1", path = "tansu-broker", default-features = false }
-tansu-cli = { version = "1.0.0-alpha.1", path = "tansu-cli", default-features = false }
-tansu-client = { version = "1.0.0-alpha.1", path = "tansu-client", default-features = false }
-tansu-model = { version = "1.0.0-alpha.1", path = "tansu-model", default-features = false }
-tansu-sans-io = { version = "1.0.0-alpha.1", path = "tansu-sans-io", default-features = false }
-tansu-service = { version = "1.0.0-alpha.1", path = "tansu-service", default-features = false }
-tansu-storage = { version = "1.0.0-alpha.1", path = "tansu-storage", default-features = false }
+kodansu-auth = { version = "1.0.0-alpha.1", path = "kodansu-auth", default-features = false }
+kodansu-broker = { version = "1.0.0-alpha.1", path = "kodansu-broker", default-features = false }
+kodansu-cli = { version = "1.0.0-alpha.1", path = "kodansu-cli", default-features = false }
+kodansu-client = { version = "1.0.0-alpha.1", path = "kodansu-client", default-features = false }
+kodansu-model = { version = "1.0.0-alpha.1", path = "kodansu-model", default-features = false }
+kodansu-sans-io = { version = "1.0.0-alpha.1", path = "kodansu-sans-io", default-features = false }
+kodansu-service = { version = "1.0.0-alpha.1", path = "kodansu-service", default-features = false }
+kodansu-storage = { version = "1.0.0-alpha.1", path = "kodansu-storage", default-features = false }
 tempfile = "3"
 thiserror = "2.0"
 tikv-jemalloc-ctl = { version = "0.6", features = ["stats"] }
@@ -136,7 +136,7 @@ zstd = "0.13.2"
 # `test` inherits this, so it is what every `cargo nextest run` pays.
 #
 # Full debuginfo is generated per codegen unit and then linked into each test
-# binary, and `tansu-storage` alone has 26 integration-test targets — so a
+# binary, and `kodansu-storage` alone has 26 integration-test targets — so a
 # one-line edit to a unit test relinks 27 binaries carrying it. Line tables keep
 # what a failing test actually reads (file and line in the backtrace, which is
 # what nextest prints) and drop what needs a debugger attached to be of use

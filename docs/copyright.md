@@ -66,7 +66,7 @@ Three things a naive reading of that output gets wrong.
 
 **Use `--no-renames`.** With rename detection on, git reports two renames that are
 not renames: `tansu-schema/src/lake/tansu.rs` → `fuzz/fuzz_targets/fuzz_member_metadata.rs`
-at 54%, and `tansu-storage/src/slate/mod.rs` → `tansu-storage/src/azure.rs` at 49%.
+at 54%, and `kodansu-storage/src/slate/mod.rs` → `kodansu-storage/src/azure.rs` at 49%.
 Both targets are short files — 22 and 15 lines — of which 13 are the licence header
 every file shares, so the header alone is most of the claimed similarity. The header
 is what makes rename detection fire here, which makes it useless for this purpose.
@@ -78,12 +78,12 @@ comparison and upstream-authored in fact:
 
 ```
 fuzz/fuzz_targets/fuzz_member_metadata.rs
-tansu-broker/tests/cg_latency.rs
-tansu-broker/tests/new_cg.rs
-tansu-client/examples/group_consumer.rs
-tansu-sans-io/src/consumer/assignor/{cooperative_sticky,round_robin,uniform}.rs
-tansu-service/src/consumer.rs
-tansu-storage/src/latency.rs
+kodansu-broker/tests/cg_latency.rs
+kodansu-broker/tests/new_cg.rs
+kodansu-client/examples/group_consumer.rs
+kodansu-sans-io/src/consumer/assignor/{cooperative_sticky,round_robin,uniform}.rs
+kodansu-service/src/consumer.rs
+kodansu-storage/src/latency.rs
 ```
 
 All nine exist upstream today, under `nisshi-*` paths — upstream has since renamed
@@ -104,10 +104,10 @@ the 9 Peter Morgan above.
 **One Popsink-added file is upstream code under a new name.** Worth checking for,
 because a file made by moving code out of an upstream file is inherited code under
 a new name, and the command above would call it ours. It happened once:
-`tansu-sans-io/tests/golden.rs` was #553's merge of upstream's `decode.rs`,
+`kodansu-sans-io/tests/golden.rs` was #553's merge of upstream's `decode.rs`,
 `encode.rs` and `codec.rs`, so almost all of it was upstream's and it was listed
 `inherited` until DEV-812 replaced its hand-typed tables with frames captured off
-a real broker (`tansu-sans-io/tests/wire/`). Nothing else: comparing each added file's distinctive lines (over 40
+a real broker (`kodansu-sans-io/tests/wire/`). Nothing else: comparing each added file's distinctive lines (over 40
 characters, header stripped) against every line in the tree at the fork point, the
 highest overlap is 26%, and those matches are all `ObjectStore` trait-impl
 boilerplate.
@@ -128,8 +128,8 @@ git diff --no-renames --diff-filter=M --numstat "$BASE" HEAD -- '*.rs' |
 ```
 
 Seventeen files qualified when this was measured, led by
-`tansu-storage/src/dynostore.rs` (89% of today's content added here, +15864
-lines) and `tansu-broker/src/coordinator/group/administrator.rs` (88%, +6187).
+`kodansu-storage/src/dynostore.rs` (89% of today's content added here, +15864
+lines) and `kodansu-broker/src/coordinator/group/administrator.rs` (88%, +6187).
 #550 then split the first of those into eighteen modules, which inherit its
 classification rather than being re-measured: the split moved lines, so the
 share of each new file that is ours is the share of the span it took.
@@ -137,7 +137,7 @@ share of each new file that is ours is the share of the span it took.
 Note that the measure is the share of the file that is *ours today*, not the share
 of upstream's that was deleted. The two disagree, and only the first is relevant to
 who holds the copyright in what the file now contains.
-`tansu-storage/src/service.rs` is the clearest case: 95% of upstream's lines are
+`kodansu-storage/src/service.rs` is the clearest case: 95% of upstream's lines are
 gone, but it went 1489 → 72 lines and 65 of those 72 are still upstream's, with 7
 added here. It was gutted, not rewritten, and it does not qualify.
 
@@ -155,14 +155,14 @@ A line is upstream's when its blame commit is `[blame] fork_point` in
 `copyright.toml` or an ancestor of it, or one of `[blame] ports`. The ports have to
 be named because blame cannot tell them apart from our own work: `27df1fb` is
 dated after the fork, so the tansu-io#680 code it brought in looks new.
-`tansu-service/src/consumer.rs` is 260 lines, and plain blame against the fork
+`kodansu-service/src/consumer.rs` is 260 lines, and plain blame against the fork
 point attributes none of them to upstream; counting the port, 170 are. The
 notice and the 12-line grant are not counted. They are byte-identical in every
 file and get replaced, not rewritten.
 
 Lines of syntax alone are not counted either: blank lines, lines with no letter or
 digit (`}`, `)]`, `});`), and a bare attribute opener such as `#[derive(`. The
-first rewrite showed why. `tansu-sans-io/src/primitive/uuid.rs` was rewritten
+first rewrite showed why. `kodansu-sans-io/src/primitive/uuid.rs` was rewritten
 until no identifier, signature or import was left from upstream. Blame still
 matched ten lines of it back to the fork point: blanks, closing braces and the
 `#[derive(` that rustfmt opens a long derive list with. Those lines exist because
@@ -173,8 +173,8 @@ fighting rustfmt.
 A bare module declaration (`mod tagged;`, `pub(crate) mod limit;`) is skipped on
 the same grounds. It names a file, so the only way to rewrite it is to rename the
 file. Four facade files had nothing else left from upstream —
-`tansu-sans-io/src/primitive.rs`, `tansu-storage/src/gcs.rs`,
-`tansu-storage/src/service/txn.rs` and `tansu-broker/src/broker/group.rs` — and
+`kodansu-sans-io/src/primitive.rs`, `kodansu-storage/src/gcs.rs`,
+`kodansu-storage/src/service/txn.rs` and `kodansu-broker/src/broker/group.rs` — and
 left `inherited` with this rule. A `mod` with a body (`mod tests {`) is still
 counted.
 
@@ -186,18 +186,18 @@ this rule. `generate_seeds.rs` followed once its seeds became a table of hex
 strings, written to the same files with the same bytes.
 
 So is a bare `Ok(())` on its own line. It ends every test that returns a
-`Result`, and the four small `tansu-storage` tests rewritten in the same change
+`Result`, and the four small `kodansu-storage` tests rewritten in the same change
 kept nothing else from upstream. `Ok(value)` with anything inside the brackets
 is still counted.
 
 So is a bare macro or `use` opener: `assert_eq!(`, `assert!(`, `vec![`,
-`use tansu_sans_io::{`, or a nested `sync::{` inside an import. rustfmt writes
+`use kodansu_sans_io::{`, or a nested `sync::{` inside an import. rustfmt writes
 one whenever a macro call or an import list does not fit on a line, and the
 contents follow on lines that are counted. Like `#[derive(`, the line itself
 only says that the contents are too long: `assert_eq!(` alone is 1,259 lines in
 this tree. A function call opener (`round_trip_request(`, `Frame::request(`)
 is still counted, because it names what is called. The rule took 710 lines
-off the plain total, and `tansu-storage/tests/incremental_alter_configs.rs`
+off the plain total, and `kodansu-storage/tests/incremental_alter_configs.rs`
 left `inherited` with it.
 
 So is a bare test marker, `#[test]` or `#[tokio::test]`, on the grounds of the
@@ -205,7 +205,7 @@ crate flag above: every test carries one, and there is no other way to write
 it. Blame lines a rewritten test's marker up with whichever upstream marker the
 diff lands on. An attribute that records a decision (`#[must_use]`,
 `#[non_exhaustive]`, `#[default]`) is still counted. The rule took 358 lines
-off the plain total, and `tansu-storage/tests/delete_topics.rs` left
+off the plain total, and `kodansu-storage/tests/delete_topics.rs` left
 `inherited` with it.
 
 It first left out a marker with runtime arguments, `#[tokio::test(start_paused
@@ -214,14 +214,14 @@ was the wrong line to draw: each of their tests carries the same
 `start_paused = true`, because each runs on the paused clock, and a rewrite
 lined them up one for one with upstream's. The arguments configure the
 runtime the test needs; they are no more authored than the bare marker. Taking
-them too removed 10 lines, eight of them `tansu-broker/tests/new_cg.rs`'s, which
+them too removed 10 lines, eight of them `kodansu-broker/tests/new_cg.rs`'s, which
 left `inherited` with it.
 
 So is the tracing guard a test opens with, `let _guard = init_tracing()?;`
 (or `common::`, `super::`, `.unwrap()`). It is the first line of the 699 tests
 that log, as `Ok(())` is their last, and it lines up with whichever upstream
 test the diff lands on. Any other `let _guard = …` is still counted. The rule
-took 221 lines off the plain total, and `tansu-storage/tests/produce.rs` left
+took 221 lines off the plain total, and `kodansu-storage/tests/produce.rs` left
 `inherited` with it.
 
 So is a keyword alone on a line: `where`, `loop {`, `else {` or `} else {`.
@@ -230,9 +230,9 @@ the code it opens still needs a `where` clause, a loop or an `else`. A line
 that adds anything to the keyword (`} else if …`, `where T: …`) is still
 counted, and so is a declaration (`pub struct ConsumerGroupLayer {`,
 `impl … {`, `type Response = ();`): it carries a name the API fixes, which is
-why `tansu-client/src/consumer.rs` stays `inherited` after its rewrite. The
+why `kodansu-client/src/consumer.rs` stays `inherited` after its rewrite. The
 rule took 505 lines off the plain total, and with two `.await` chains split,
-`tansu-broker/src/broker/group/join.rs` and `sync.rs` left `inherited` with it.
+`kodansu-broker/src/broker/group/join.rs` and `sync.rs` left `inherited` with it.
 
 The report gives two numbers per file, because one blame mode is not enough:
 
@@ -273,7 +273,7 @@ it only ever shrinks.
   verbatim and only the grant was replaced with the Apache-2.0 one every other file
   in the repo carries. This corrects an upstream inconsistency; it does not
   restate anyone's authorship. Worth reporting upstream.
-- **`tansu-auth/LICENSE`** was the one member crate missing its copy. Added, and
+- **`kodansu-auth/LICENSE`** was the one member crate missing its copy. Added, and
   identical to the root `LICENSE` like the other nine.
 - **`LICENSE:190`** reads `Copyright [yyyy] [name of copyright owner]`, which is
   *not* a defect and has deliberately been left alone. The root `LICENSE` is the

@@ -1,5 +1,5 @@
 ---
-# The `tansu-storage` suite against a real object store (#357).
+# The `kodansu-storage` suite against a real object store (#357).
 #
 # Deliberately NOT part of `pr.yml`. Everything here needs a service, and `test`
 # in `pr.yml` is the required check — putting a Docker-dependent job upstream of
@@ -37,7 +37,7 @@ jobs:
       CARGO_BUILD_BUILD_DIR: /mnt/build
       NEXTEST_PROFILE: ci
       RUST_BACKTRACE: 1
-      RUST_LOG: debug,tansu_sans_io=warn,tansu_model=warn
+      RUST_LOG: debug,kodansu_sans_io=warn,kodansu_model=warn
     steps:
       - run: sudo mkdir /mnt/build
       - run: sudo chmod a+rwxt /mnt/build
@@ -77,7 +77,7 @@ jobs:
       CARGO_BUILD_BUILD_DIR: /mnt/build
       NEXTEST_PROFILE: ci
       RUST_BACKTRACE: 1
-      RUST_LOG: info,tansu_sans_io=warn,tansu_model=warn
+      RUST_LOG: info,kodansu_sans_io=warn,kodansu_model=warn
     steps:
       - run: sudo mkdir /mnt/build
       - run: sudo chmod a+rwxt /mnt/build
@@ -115,7 +115,7 @@ jobs:
       CARGO_BUILD_BUILD_DIR: /mnt/build
       NEXTEST_PROFILE: ci
       RUST_BACKTRACE: 1
-      RUST_LOG: debug,tansu_sans_io=warn,tansu_model=warn
+      RUST_LOG: debug,kodansu_sans_io=warn,kodansu_model=warn
       TANSU_TEST_STORAGE_URL: ${{ inputs.storage-url }}
       AWS_ACCESS_KEY_ID: ${{ secrets.STORAGE_TEST_AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.STORAGE_TEST_AWS_SECRET_ACCESS_KEY }}

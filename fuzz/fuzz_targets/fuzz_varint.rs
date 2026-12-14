@@ -15,7 +15,7 @@
 
 #![no_main]
 
-use tansu_sans_io::{
+use kodansu_sans_io::{
     Decode as _,
     primitive::varint::{LongVarInt, VarInt},
 };

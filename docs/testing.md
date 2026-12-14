@@ -20,7 +20,7 @@ cargo nextest run --workspace --all-features -E 'test(test_name_here)'
 
 ## Running the storage suite against a real object store
 
-`memory://` is the default, not the only option. Every test in `tansu-storage`
+`memory://` is the default, not the only option. Every test in `kodansu-storage`
 builds its store from `TANSU_TEST_STORAGE_URL`, which defaults to
 `memory://tansu/` (#357):
 
@@ -46,7 +46,7 @@ For the broker rather than the suite, `just broker-az` is the `broker-s3` shape:
 Azurite in compose, the `tansu` container created, and
 `--storage-engine=az://tansu/`.
 
-Two helpers in `tansu-storage/tests/common/mod.rs` make that work, and a new test
+Two helpers in `kodansu-storage/tests/common/mod.rs` make that work, and a new test
 should use both rather than hardcoding a URL:
 
 | helper | what it gives |
@@ -77,12 +77,12 @@ rather than the write.
 
 ## Wire fixtures
 
-`tansu-sans-io/tests/golden.rs` decodes and re-encodes, byte for byte, frames
-captured off a real Apache Kafka broker. They live in `tansu-sans-io/tests/wire/`,
+`kodansu-sans-io/tests/golden.rs` decodes and re-encodes, byte for byte, frames
+captured off a real Apache Kafka broker. They live in `kodansu-sans-io/tests/wire/`,
 one file per API, as hex: a request and the broker's response to it, for every
 version of every API this broker advertises, each entry naming the image it came
 off and the client id that sent it. The tests read the files and nothing else, so
-the suite still needs no service. `tansu-broker/tests/wire_fixtures.rs` asks a
+the suite still needs no service. `kodansu-broker/tests/wire_fixtures.rs` asks a
 broker on `memory://` what it advertises and fails on any version with no
 capture, so adding a route, or a descriptor gaining a version, is red until the
 capture is rerun.
@@ -91,11 +91,11 @@ To recapture (Docker, and only for this):
 
 ```shell
 just capture-wire
-git diff --stat tansu-sans-io/tests/wire/
+git diff --stat kodansu-sans-io/tests/wire/
 just test-workspace -E 'binary(golden) | binary(wire_fixtures)'
 ```
 
-`tansu-sans-io/examples/wire_capture.rs` does the work, with nothing but the
+`kodansu-sans-io/examples/wire_capture.rs` does the work, with nothing but the
 standard library and this crate, so `--all-targets` builds it without a new
 dependency. It starts `apache/kafka:3.9.1` with a plaintext and a SASL/PLAIN
 listener, and runs Kafka's own command line clients — topics, console producer
@@ -111,7 +111,7 @@ answer on its way to the client, capping the APIs a script is for at a level,
 and running the scripts again for each level from 0 up. What is recorded is the
 broker's own bytes, before the rewrite. Two floors apply: Produce below v3 and
 Fetch below v4 are never captured, as they carry the pre-v2 MessageSet this
-broker neither decodes nor advertises (`tansu-service/src/api.rs`), and
+broker neither decodes nor advertises (`kodansu-service/src/api.rs`), and
 `Metadata` stops at v1, the oldest the Java client sends.
 
 A version no script reaches — the Java client never sends it (`ListOffsets` v0,
@@ -157,8 +157,8 @@ the fallback and needs no third-party account.
 
 The measured value is **90.98%** at the commit that took the two `Storage`
 wrappers to 100% and 99% (#556's fifth and last milestone), up from 90.65% when
-the four wire codecs in `tansu-sans-io` went from 35-69% to 90-98%, 87.22% when
-`tansu-cli` went from 29% to 96%, 85.29% when `tansu-topic` reached 100% and
+the four wire codecs in `kodansu-sans-io` went from 35-69% to 90-98%, 87.22% when
+`kodansu-cli` went from 29% to 96%, 85.29% when `tansu-topic` reached 100% and
 84.06% when #549 closed the orphan-bin hole. The floor below tracks it a point
 back — the four steps before it left two, and #556's acceptance is a floor at
 90.
@@ -173,13 +173,13 @@ subscriber at debug level, and the `expecting()` impls, which `serde` calls only
 to build a type-error message that these codecs never produce, because their
 visitors are only ever handed a sequence.
 
-Two files in `tansu-cli` are deliberately left uncovered rather than excluded
+Two files in `kodansu-cli` are deliberately left uncovered rather than excluded
 from the denominator: `Cli::main`, which reads the real argv, and
 `broker::Arg::main`, which serves until cancelled. Each says so in a doc comment citing #556. An
 `--ignore-filename-regex` would make them invisible instead, and invisible is how
 a `main` stops being counted at all.
 
-Two lines of `tansu-storage/src/null.rs` are all the fifth milestone left, and
+Two lines of `kodansu-storage/src/null.rs` are all the fifth milestone left, and
 they are the `PoisonError` arms of two `Mutex::lock` calls. Reaching them needs a
 `Storage` method that panics while holding one of the engine's locks, and none
 does: every closure under a lock is a `BTreeMap` operation. Named here for the
@@ -198,12 +198,12 @@ lines as uncovered source — a number that moves when you add a benchmark.
 
 That excludes `[[bench]]` and `[[example]]`, and nothing else: `[[bin]]` targets
 are in cargo's default target set, so an unrun binary still lands in the
-denominator at 0%. #549 was that hole. `tansu-sans-io/src/bin/bench.rs` was an
+denominator at 0%. #549 was that hole. `kodansu-sans-io/src/bin/bench.rs` was an
 auto-discovered bin — the crate declares no `[[bin]]`, cargo picked the file up
 from `src/bin/` by convention — that nothing built on purpose, ran or referenced,
 and its 1955 uncovered lines were 5.5% of the workspace denominator and 26.6% of
 all uncovered lines. Deleting it moved the real number from 79.44% to 84.06% and
-`tansu-sans-io` from 61% to 77%, which is why that crate used to read as the
+`kodansu-sans-io` from 61% to 77%, which is why that crate used to read as the
 worst-covered one in the tree and was not. A new `src/bin/*.rs` re-opens it, so
 add one only if something runs it.
 
@@ -241,8 +241,8 @@ that suppresses nothing reads as a gate and is not one.
 Both numbers are a **ratchet set at the measured worst shipped function**, the
 same construction as `comments`' ceiling and `coverage-ci`'s floor: green on
 the commit that set them, red on the next function to cross either. 350 is
-`ErrorCode`'s `Display` in `tansu-sans-io/src/lib.rs`, one arm per error code.
-34 is `expire_prefix_segments`, in `tansu-storage/src/dynostore/retention.rs`
+`ErrorCode`'s `Display` in `kodansu-sans-io/src/lib.rs`, one arm per error code.
+34 is `expire_prefix_segments`, in `kodansu-storage/src/dynostore/retention.rs`
 since #550 split that file. Lower both as #550's follow-ups land; raising either is the escape hatch, on the same
 terms as the other two — say why the real number moved.
 
@@ -259,18 +259,18 @@ The threshold is deliberately set on **shipped** code. Test and bench targets
 can run over it, because a golden fixture is a byte table and a protocol test
 is a script, neither of which shortens. Widening the threshold to swallow a
 fixture table would gate nothing, so such a body carries an `#[allow]` on the
-item instead. No test target carries one now: `tansu-sans-io/tests/snappy.rs` carried one on the
+item instead. No test target carries one now: `kodansu-sans-io/tests/snappy.rs` carried one on the
 whole file for a 1536-line body until its captures became hex constants behind
-one shared assertion, and `tansu-sans-io/tests/golden.rs` two, on 400-plus-line
+one shared assertion, and `kodansu-sans-io/tests/golden.rs` two, on 400-plus-line
 `DescribeConfigs` fixtures, until its tables moved to the captured files under
 `tests/wire/` (see [Wire fixtures](#wire-fixtures)).
 
 #553 took the count down rather than the threshold up: the near-copies in
-`tansu-broker/tests/policy_compact_delete.rs` and the fixture tables written
+`kodansu-broker/tests/policy_compact_delete.rs` and the fixture tables written
 out twice are gone, and the allows that cited it went with them. What is left
 is what a capture costs to write down.
 
-The generated protocol code is the other exemption. `tansu-sans-io/build.rs`
+The generated protocol code is the other exemption. `kodansu-sans-io/build.rs`
 emits two `From<Body>` impls of ~800 lines, one match arm per API key per
 version, and the generator states the `#[allow]` itself: an attribute on the
 `include!` does not reach the items it expands to.
@@ -282,7 +282,7 @@ assignment is a create-only segment-sequence CAS, a group's composition is the
 etag CAS in `update_group_generation` and its assignment a create-only write,
 maintenance work-splitting is a per-prefix lease. `InMemory`
 *emulates* those semantics behind a mutex; S3 implements them with
-`If-None-Match`. `tansu-storage/tests/conditional_put.rs` is the conformance
+`If-None-Match`. `kodansu-storage/tests/conditional_put.rs` is the conformance
 target that pins them, and it runs against whichever store
 `TANSU_TEST_STORAGE_URL` names.
 
@@ -299,7 +299,7 @@ Azurite (`object_store` 0.14.1, `chainguard/minio`,
 | conditional read | `If-None-Match` is `NotModified` on an unchanged object and returns the body once it changes |
 | `UpdateError::Outdated` | a stale `update_group_generation` carries the value that won and its version, which is what the coordinator re-derives from rather than retrying blindly (#157) |
 
-The whole `tansu-storage` suite — 324 tests, not just the conformance target —
+The whole `kodansu-storage` suite — 324 tests, not just the conformance target —
 also passes on `s3://` against minio, twice in a row against an already-populated
 bucket, which is what establishes that the per-test prefixing actually isolates.
 
@@ -528,7 +528,7 @@ route (`GET /{bucket}?list-type=2` is `404`) and the missing XML `DELETE`
 including its `Storage`-trait half, because `sealed_prefix_shape()` is a
 create-only `PUT` and a `GET`, not a listing. All four `Storage` tests pass with
 the list route still `404`. Listing and deleting are what block the *whole*
-`tansu-storage` suite on `gs://` (`just test-storage gs://tansu/`), which is a
+`kodansu-storage` suite on `gs://` (`just test-storage gs://tansu/`), which is a
 larger and separate ask.
 
 Reproducing the measurement needs Python **3.11** — grpcio has no 3.14 arm64
@@ -577,7 +577,7 @@ and `object_store` maps the `412` it returns exactly as it maps AWS's, so this i
 a much smaller gap than the one before it — but it is not zero, notably around
 throttling and read-after-write on a bucket under load.
 
-**The engine's own unit tests.** Three sites inside `tansu-storage/src` still
+**The engine's own unit tests.** Three sites inside `kodansu-storage/src` still
 name `memory://` and should: two in `lib.rs` assert that the `memory://` scheme
 parses and that deprecated URL keys still build, which is a statement about URL
 handling rather than about a store. The one exception is a unit test in
@@ -590,7 +590,7 @@ response matches this repo's reading of the message definition — not that a
 client accepts it. #515 is what that costs: `GetTelemetrySubscriptionsResponse`
 documents `ClientInstanceId` as "assigned client instance id if ClientInstanceId
 was 0 in the request, **else 0**", the service implemented that sentence, and
-`tansu-storage/tests/get_telemetry_subscriptions.rs` asserted the 0. It read as
+`kodansu-storage/tests/get_telemetry_subscriptions.rs` asserted the 0. It read as
 a conformance test. It was a transcription of the same misreading, so it would
 have passed forever — while every Java client in the fleet, from `alpha.5` on,
 took an `IllegalArgumentException` out of `poll()` 300 s after start, because
@@ -607,7 +607,7 @@ does not need CI to be useful. #515 was verified by hand this way, and the recip
 is short enough to repeat:
 
 ```shell
-cargo build --bin tansu --features dynostore
+cargo build --bin kodansu --features dynostore
 target/debug/tansu broker --storage-engine=memory://tansu/ &
 # a JDK, kafka-clients on the classpath, a KafkaConsumer polling in a loop,
 # org.apache.kafka.common.telemetry at DEBUG, left running for 340 s
@@ -675,7 +675,7 @@ setup beyond one signed REST call (`etc/azurite-container.py`).
 
 The second target it carries is there for a related reason: `memory://` is the
 one storage URL that does not name a *shared* store, so
-`tansu-storage/tests/audit.rs` cannot walk a broker's log over it — each
+`kodansu-storage/tests/audit.rs` cannot walk a broker's log over it — each
 resolution of `memory://` is a fresh `InMemory`. Azurite is the cheapest store
 two processes can share, and it happens to be the backend where the audit was
 broken (#531).

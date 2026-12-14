@@ -19,7 +19,7 @@
 
 libfuzzer_sys::fuzz_target!(|input: &[u8]| {
     if let Some(([key_hi, key_lo, version_hi, version_lo], frame)) = input.split_first_chunk() {
-        _ = tansu_sans_io::Frame::response_from_bytes(
+        _ = kodansu_sans_io::Frame::response_from_bytes(
             bytes::Bytes::from(frame.to_vec()),
             i16::from_be_bytes([*key_hi, *key_lo]),
             i16::from_be_bytes([*version_hi, *version_lo]),

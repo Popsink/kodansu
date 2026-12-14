@@ -1,6 +1,6 @@
 # Offline segment audit
 
-`tansu audit` walks a bucket's segments and reports the offsets they **cannot
+`kodansu audit` walks a bucket's segments and reports the offsets they **cannot
 serve**: ranges present in no object.
 
 It exists because the corruption counters cannot answer this question.
@@ -24,7 +24,7 @@ Against a live bucket, read-only (LIST plus one ranged GET per segment; record
 bodies are never downloaded):
 
 ```shell
-tansu audit --storage-engine s3://my-bucket/ --cluster-id my-cluster
+kodansu audit --storage-engine s3://my-bucket/ --cluster-id my-cluster
 ```
 
 The storage URL is resolved by the same table the broker's `--storage-engine`
@@ -32,7 +32,7 @@ uses, so every backend the broker runs on can be audited and nothing else can:
 `s3://`, `gs://`, `abfss://<container>@<account>.dfs.core.windows.net/` (with its
 `abfs://` and `az://` spellings, see [docs/adls.md](adls.md)) and `memory://`.
 The two builders drifted apart once — #418 added the Azure schemes to the broker
-alone, and `tansu audit` refused ADLS Gen2 outright until #531 — which is why the
+alone, and `kodansu audit` refused ADLS Gen2 outright until #531 — which is why the
 scheme is now resolved in one place.
 
 On `abfss://` the per-segment cost is **two** requests rather than one. Azure
@@ -46,7 +46,7 @@ credentials, and cannot be perturbed by a replica still writing:
 
 ```shell
 aws s3 sync s3://my-bucket/ ./copy/
-tansu audit --storage-engine file://$PWD/copy --cluster-id my-cluster
+kodansu audit --storage-engine file://$PWD/copy --cluster-id my-cluster
 ```
 
 `file://` is deliberately not a storage engine the broker accepts, and the only

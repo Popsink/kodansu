@@ -1,0 +1,37 @@
+[package]
+name = "kodansu-service"
+description = "Tansu protocol services and layers"
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+include.workspace = true
+keywords.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+opentelemetry_sdk.workspace = true
+tracing-subscriber.workspace = true
+
+[dependencies]
+bytes.workspace = true
+futures.workspace = true
+indicatif.workspace = true
+nanoid.workspace = true
+opentelemetry-semantic-conventions.workspace = true
+opentelemetry.workspace = true
+rama.workspace = true
+rand.workspace = true
+rsasl.workspace = true
+socket2.workspace = true
+kodansu-auth.workspace = true
+kodansu-sans-io.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true

@@ -8,8 +8,8 @@
 # green on the commit that adds them, and the next function to cross either one
 # turns the build red. They are not budgets and there is no room in them.
 #
-# 350 is `ErrorCode`'s `Display` in `tansu-sans-io/src/lib.rs`, a match arm per
-# error code. 34 is `expire_prefix_segments` in `tansu-storage/src/dynostore.rs`.
+# 350 is `ErrorCode`'s `Display` in `kodansu-sans-io/src/lib.rs`, a match arm per
+# error code. 34 is `expire_prefix_segments` in `kodansu-storage/src/dynostore.rs`.
 # Clippy counts body lines after comments and blanks are dropped, so it reads
 # lower than `wc -l` on the same function: #550's table says 424 for
 # `compact_prefix_segments` where clippy says 228.

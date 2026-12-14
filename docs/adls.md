@@ -35,7 +35,7 @@ spelling a deployment can drift onto, and `wasbs://` in particular is the legacy
 Blob scheme — it should fail loudly rather than be quietly treated as Gen2.
 
 All three forms work wherever a storage URL does: `--storage-engine` on the
-broker, and `tansu audit` ([docs/segment-audit.md](segment-audit.md)). The audit
+broker, and `kodansu audit` ([docs/segment-audit.md](segment-audit.md)). The audit
 carried its own scheme table and refused `abfss://` outright until #531; the
 table is shared now, so what the broker accepts is what the audit accepts.
 

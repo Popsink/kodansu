@@ -49,7 +49,7 @@ test passed. Every run uses its own cluster id, so the bucket can be shared.
 Then run the audit over what the suite left behind, **twice**:
 
 ```shell
-tansu audit --storage-engine gs://<bucket>/ --cluster-id <one of the suite's cluster ids>
+kodansu audit --storage-engine gs://<bucket>/ --cluster-id <one of the suite's cluster ids>
 ```
 
 **Pass**: both runs complete and agree (#758 is what gives the audit the
@@ -122,7 +122,7 @@ Collect, per minute:
 | unbounded retry | `tansu_opticon_with_mut_retries` histogram; broker log `OptiCon with_mut contending` | no growing tail |
 | 429 storm | `tansu_object_store_request_error{reason="throttle"}` by `class` (`docs/gcs.md` table) and the `object_store` INFO line `status 429` | exhausted budgets at zero; absorbed 429s only during the ramp |
 | object-store latency | `tansu_object_store_request_duration` by `method`, `class` | no sustained climb at a constant load |
-| data loss | `tansu audit`, run twice after the load stops | no gap the BEFORE baseline does not have |
+| data loss | `kodansu audit`, run twice after the load stops | no gap the BEFORE baseline does not have |
 | offsets advance | consumer lag per group, and `kafka-consumer-groups --describe` | committed offsets advance at the commit interval |
 
 Then sweep `coalesce_linger` (50 ms, 100 ms, 200 ms) and `coalesce_bytes` one
@@ -132,7 +132,7 @@ acceptance item 2 asks to document come from this sweep and from nothing else.
 
 ## 4. Acceptance 3 — offset commits of a large group
 
-Measured locally over the `gs` arm's limiter (`tansu-storage/tests/offset_commit_cap.rs`):
+Measured locally over the `gs` arm's limiter (`kodansu-storage/tests/offset_commit_cap.rs`):
 
 | case | before #760 | after |
 |---|---|---|
