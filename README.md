@@ -557,10 +557,11 @@ recorded in [copyright.toml](copyright.toml) and enforced on every pull request;
 reasoning is in [docs/copyright.md](docs/copyright.md).
 
 **On the name:** the repository is now `Popsink/kodansu`, and GitHub redirects the
-old path indefinitely. The binary and the crates are `kodansu`; the container image
-is still `ghcr.io/popsink/tansu` (with a `/tansu` link to the binary inside it), and
-so are the `tansu_*` metric names and the `tansu-broker` OTLP service name. Each of
-those is a contract with a deployment, a dashboard or a collector that breaks
+old path indefinitely. The binary, the crates and the container image
+(`ghcr.io/popsink/kodansu`) are `kodansu`. The image is still pushed as
+`ghcr.io/popsink/tansu` too, with a `/tansu` link to the binary inside it, until
+every deployment pulling the old name has moved. The `tansu_*` metric names and
+the `tansu-broker` OTLP service name are unchanged. Each of those is a contract with a deployment, a dashboard or a collector that breaks
 without an error when renamed, so each moves on its own.
 [docs/rename-kodansu.md](docs/rename-kodansu.md) is the checklist for the rest.
 

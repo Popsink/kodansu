@@ -22,7 +22,7 @@ probably should not ship at all.
 | Object key prefix | `clusters/{cluster_id}/…`, `CLUSTER_ID` default `tansu_cluster` | **the production bucket** | Full data migration or a dual-read window. See [§4](#4-the-object-store-is-the-expensive-one). |
 | Metric names | `tansu_*` | Prometheus, Grafana, any alert rule | Dashboards and alerts break silently — the query returns no data, not an error. |
 | OTLP `service.name` | `tansu-broker` (from `CARGO_PKG_NAME`) | Jaeger, the otel-collector sidecar config | Trace and metric filters stop matching. |
-| Container image | `ghcr.io/popsink/tansu` | every k8s manifest, the `TANSU_IMAGE` env | Cheap if the old tag keeps being pushed for a release or two. |
+| Container image | `ghcr.io/popsink/kodansu`, still also pushed as `ghcr.io/popsink/tansu` | every k8s manifest, the `TANSU_IMAGE` env | Cheap if the old tag keeps being pushed for a release or two — which is what `publish.yml` does now. |
 | Helm values key | `tansu:` in `Popsink/data-plane` | **every self-hosted customer's `values.yaml`** | Helm ignores unknown keys, so a customer's `tansu.enabled: true` becomes a no-op and their broker disappears with no error. Needs a release that reads both keys. |
 
 Recommendation: rename the crates, the binary and the image; **keep the metric
@@ -76,12 +76,19 @@ The mechanical part is one `fd`/`sd` pass plus `cargo fmt`; `cargo check --works
       and keeps `/tansu` as a symlink to it, so a manifest that names the
       entrypoint itself rather than taking the image's keeps working. The link goes
       with step 4.
-- [ ] `.github/workflows/publish.yml` — `IMAGE: ghcr.io/popsink/tansu`. The comment
-      above it explains the hardcoded lowercase org; keep the comment accurate.
+- [x] `.github/workflows/publish.yml` — **Done** (DEV-528): every build is pushed
+      as `ghcr.io/popsink/kodansu` (`IMAGE`) *and* `ghcr.io/popsink/tansu`
+      (`LEGACY_IMAGE`), one manifest under both names with the same tags. The
+      first tag after this creates the `kodansu` package on GHCR, and **GHCR
+      creates organisation packages private**: set it public in the package
+      settings right after, or every anonymous pull of the new name fails while
+      the old one keeps working. `LEGACY_IMAGE` goes once nothing pulls `tansu`
+      (§5, the data-plane chart and the on-prem image sync).
 - [x] `justfile` — ~50 occurrences: `target/{profile}/tansu` paths, the
       `docker-build` tags, the `tansu-broker` / `tansu-up` / `minio-tansu-bucket`
       recipe names, `--storage-engine=s3://tansu/`. **Done** (DEV-528) for the
-      binary paths and the crate-named recipes; the image tag, the compose service,
+      binary paths and the crate-named recipes; `docker-build` tags both image
+      names, like `publish.yml`; the compose service,
       the bucket and the `tansu-up` / `minio-tansu-bucket` recipes follow the image
       and the bucket, not the binary, and were left.
 - [ ] `compose.yaml` — the `tansu:` service name and `${TANSU_IMAGE}`.
@@ -215,7 +222,11 @@ lockstep and need to be in the same rollout:
 3. **Done (DEV-528) — crates, binary, modules, logs dirs, justfile, Dockerfile.**
    Pure compile-time; CI proves it. The image keeps its old name, and
    `service.name` is pinned so the crate rename does not carry it along.
-4. **PR — image and manifests.** Push both tags for one release, then drop the old.
+4. **In progress — image and manifests.** `publish.yml` pushes both names from the
+   first tag after DEV-528's image PR; then the consumers move (the data-plane
+   chart's `onprem/tansu`, infra-argocd, `infra-terraform`'s image sync and
+   `test_sync_images.py`, `example.env`'s `TANSU_IMAGE`), and only then does
+   `LEGACY_IMAGE` go, with the `/tansu` link in the `Dockerfile`.
 5. **PR — the `tansu:` Helm values key in `Popsink/data-plane`,** read both for one
    release before dropping the old one. This is the only step with a failure mode
    that reaches customers who did not ask for any of this.

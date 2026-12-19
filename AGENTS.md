@@ -10,8 +10,9 @@ The product is named **Kodansu**, and so are this repository (`Popsink/kodansu`;
 the old path redirects), the binary (`kodansu`) and every crate (`kodansu-*`).
 What still says `tansu` is deliberate: each is a contract with something outside
 this repo that breaks silently when renamed, and is renamed on its own per
-`docs/rename-kodansu.md` — the container image (`ghcr.io/popsink/tansu`, which also
-keeps a `/tansu` link to the binary), the `tansu_*` metric prefix, the OTLP
+`docs/rename-kodansu.md` — the container image's old name (`ghcr.io/popsink/tansu`,
+still pushed alongside `ghcr.io/popsink/kodansu` until every consumer has moved,
+and the `/tansu` link to the binary inside it), the `tansu_*` metric prefix, the OTLP
 `service.name` (`tansu-broker`, pinned in `kodansu-broker/src/otel.rs`), the
 `tansu_cluster` / `tansu` cluster-id and bucket defaults, and `TANSU_*` environment
 variables. **Use `kodansu` for new code identifiers, `Kodansu` in prose, and leave
@@ -134,7 +135,8 @@ lake feature flags any more.
 `pr.yml` is the only workflow that runs on pull requests: fmt, comments, clippy,
 check-no-default-features, build-storage, test, azurite and coverage in
 parallel, summed up by `all-green`. `storage.yml` runs the S3 suite nightly, and
-`publish.yml` pushes `ghcr.io/popsink/tansu` on `v*` tags.
+`publish.yml` pushes the image on `v*` tags, as both
+`ghcr.io/popsink/kodansu` and `ghcr.io/popsink/tansu`.
 
 There is no `check` job — `clippy` runs over the same selection and type-checks
 before it lints. Branch protection still requires `test` alone, which is why
