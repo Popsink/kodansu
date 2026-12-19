@@ -10,13 +10,18 @@ on:
   workflow_dispatch:
 
 env:
-  # Hardcoded, and deliberately NOT derived from `github.repository`: that is
-  # now `Popsink/kodansu`, while the published image is still `tansu`. A GHCR
-  # package name does not follow the repository it was built from, and every
-  # manifest in the deployment repos pulls this path. Renaming it is step 4 of
-  # the sequencing in docs/rename-kodansu.md, not a side effect of renaming
-  # the repository. (OCI refs must also be lowercase, which the org casing is not.)
-  IMAGE: ghcr.io/popsink/tansu
+  # Hardcoded, and deliberately NOT derived from `github.repository`: a GHCR
+  # package name does not follow the repository it was built from, and OCI refs
+  # must be lowercase, which the org casing is not.
+  #
+  # Every build is pushed under BOTH names (DEV-528, step 4 of
+  # docs/rename-kodansu.md). `kodansu` is the image's name from now on; `tansu`
+  # is what every manifest in the deployment repos, the data-plane chart and the
+  # on-prem image sync still pull, and it keeps receiving the same manifest
+  # until all of them have moved. Dropping LEGACY_IMAGE is the last step of the
+  # rename, not this one.
+  IMAGE: ghcr.io/popsink/kodansu
+  LEGACY_IMAGE: ghcr.io/popsink/tansu
 
 permissions:
   contents: read
@@ -55,7 +60,10 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           push: true
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          # Links a package GHCR creates on first push, `kodansu`'s included, to
+          # this repository, so it inherits its access instead of starting orphaned.
+          labels: org.opencontainers.image.source=https://github.com/Popsink/kodansu
+          outputs: type=image,"name=${{ env.IMAGE }},${{ env.LEGACY_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         run: |
@@ -96,7 +104,9 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.IMAGE }}
+          images: |
+            ${{ env.IMAGE }}
+            ${{ env.LEGACY_IMAGE }}
           tags: |
             type=ref,event=branch
             type=sha
