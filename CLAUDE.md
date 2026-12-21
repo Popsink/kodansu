@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Kodansu is a stateless, Apache Kafka-compatible broker written in Rust. It is a drop-in replacement for Apache Kafka backed by an object store: S3, Google Cloud Storage, or in-memory (for tests). This fork of [tansu](https://github.com/tansu-io/tansu) is deliberately **object-store only** — the PostgreSQL/libSQL/SlateDB/Turso backends and the schema-registry validation + Iceberg/Delta/Parquet lakehouse have been removed (see #96).
+Kodansu is a stateless, Apache Kafka-compatible broker written in Rust. It is a drop-in replacement for Apache Kafka backed by an object store: S3, Google Cloud Storage, or in-memory (for tests). It started as a fork of [tansu](https://github.com/tansu-io/tansu) and is now developed independently (no upstream ports, no longer a GitHub fork); it is deliberately **object-store only** — the PostgreSQL/libSQL/SlateDB/Turso backends and the schema-registry validation + Iceberg/Delta/Parquet lakehouse have been removed (see #96).
 
 The product is named **Kodansu**, and so are this repository (`Popsink/kodansu`;
 the old path redirects), the binary (`kodansu`) and every crate (`kodansu-*`).
@@ -65,7 +65,7 @@ Note: when running kodansu directly (not via docker compose), set `AWS_ENDPOINT=
 
 Cargo workspace producing a single binary (`kodansu`) with subcommands: `broker` (default), `topic`, `user`.
 
-The `proxy` and `perf` subcommands and their crates (`tansu-proxy`, `tansu-perf`, and `tansu-otel`, which existed only to serve the proxy) were removed — nothing in this fork deployed, documented or benchmarked with them. The broker's OTLP export is its own `kodansu-broker/src/otel.rs`.
+The `proxy` and `perf` subcommands and their crates (`tansu-proxy`, `tansu-perf`, and `tansu-otel`, which existed only to serve the proxy) were removed — nothing in Kodansu deployed, documented or benchmarked with them. The broker's OTLP export is its own `kodansu-broker/src/otel.rs`.
 
 ### Key Crates
 
@@ -143,7 +143,7 @@ before it lints. Branch protection still requires `test` alone, which is why
 `test` has a `needs: [fmt, clippy]` gate; `docs/testing.md` has the one command
 that moves it to `all-green` and lets the gate go.
 
-There are no smoke tests. The upstream `smoke` job was gated on `github.actor == 'shortishly'`, so it never ran in this fork; #282 deleted it.
+There are no smoke tests. The upstream `smoke` job was gated on `github.actor == 'shortishly'`, so it never ran here; #282 deleted it.
 
 ## Key Files
 

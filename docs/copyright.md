@@ -1,7 +1,9 @@
 # Copyright notices
 
-Kodansu is a fork of [tansu](https://github.com/tansu-io/tansu). Both are
-Apache-2.0. Apache-2.0 §4(c) obliges us to retain upstream's notices in the files
+Kodansu started as a fork of [tansu](https://github.com/tansu-io/tansu) and is now
+developed independently: upstream ports stopped with Popsink/data-plane#5878, and
+the repository is no longer in GitHub's fork network. Both are Apache-2.0, and the
+code that is still derived from tansu keeps its notice. Apache-2.0 §4(c) obliges us to retain upstream's notices in the files
 we derived from tansu; it does not ask us to *add* them to files we wrote, and for
 a long time we did exactly that — every `.rs` file in the tree opened with Peter
 Morgan's notice, including the ones that never existed upstream. This document

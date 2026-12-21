@@ -208,6 +208,13 @@ lockstep and need to be in the same rollout:
 - [ ] `tansu-sans-io/src/lib.rs` links to `blog.tansu.io`. That is an upstream
       article about upstream's design; keep it, it is a citation.
 
+- [x] **Done — left GitHub's fork network** (DEV-528). `Popsink/kodansu` reports
+      `fork: false` and no parent; the detachment went through GitHub Support once
+      lots A–G of Popsink/data-plane#5878 were merged. Nothing else moved: issues,
+      pull requests, stars and the redirect from `Popsink/tansu` are unchanged.
+      Upstream attribution does not depend on it and stays where it was — the
+      per-file notices, `README.md` and `docs/copyright.md`.
+
 ## 7. Suggested sequencing
 
 1. **Done — delete what would otherwise be renamed twice.** [§8](#8-dead-weight--already-removed),

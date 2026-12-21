@@ -36,7 +36,9 @@ It ships as one statically linked binary:
 | `topic` | create, list and delete topics |
 | `user` | administer SASL/SCRAM credentials |
 
-Kodansu is Popsink's fork of [tansu-io/tansu][github-com-tansu-io], driven by one
+Kodansu started as a fork of [tansu-io/tansu][github-com-tansu-io] and is now its own
+project: it no longer follows upstream, it is no longer in GitHub's fork network, and
+most of what it inherited has been rewritten. It is driven by one
 workload: **CDC with high topic fan-out** — thousands of topics, a handful of records
 each per poll. At that shape the bill is S3 *requests*, not bandwidth or storage, and
 an object-per-produced-batch layout is what makes it expensive. Most of what follows
@@ -60,7 +62,7 @@ that decides them and bills for them is what is not in this tree.
 
 ## How Kodansu diverged
 
-Relative to the tree it forked from:
+Relative to the tansu tree it started from:
 
 - **Object store only.** The PostgreSQL, libSQL, SlateDB and Turso backends are gone,
   and so are the schema-registry validation (Protobuf / Avro / JSON Schema) and the
@@ -544,15 +546,18 @@ Please [raise an issue][kodansu-issues] if you encounter a problem.
 
 ## Attribution and license
 
-Kodansu is a fork of [tansu][github-com-tansu-io] by Peter Morgan, and is licensed,
-like tansu, under [Apache 2.0][apache-license].
+Kodansu is derived from [tansu][github-com-tansu-io] by Peter Morgan, and is licensed,
+like tansu, under [Apache 2.0][apache-license]. It started as a fork and is developed
+independently: the last upstream change was ported in June 2026 (tansu-io#680), and the
+repository was detached from GitHub's fork network once the rewrite
+(Popsink/data-plane#5878) was done.
 
-Copyright notices are per file. Of the 272 tracked `.rs` files, the 179 derived from
-tansu keep Peter Morgan's notice, as Apache-2.0 §4(c) requires — including nine later
-ported from upstream, which are new files here but not new code. The 93 written at
-Popsink carry Popsink's notice instead. Seventeen of the inherited files have been
+Copyright notices are per file. Of the 326 tracked `.rs` files, the 81 that still hold
+lines `git blame` traces back to tansu keep Peter Morgan's notice, as Apache-2.0 §4(c)
+requires. The other 245 carry Popsink's notice alone. Thirteen of the 81 have been
 rewritten in place to the point where most of what they contain today was written
-here; those carry both notices, upstream's first. Which file is in which class is
+here; those carry both notices, upstream's first. A file leaves the inherited list
+only once no line in it is upstream's, so the list only shrinks. Which file is in which class is
 recorded in [copyright.toml](copyright.toml) and enforced on every pull request; the
 reasoning is in [docs/copyright.md](docs/copyright.md).
 
