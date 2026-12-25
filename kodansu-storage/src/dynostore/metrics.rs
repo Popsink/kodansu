@@ -684,6 +684,46 @@ pub(super) static EXPIRY_BYTES_RECLAIMED: LazyLock<Counter<u64>> = LazyLock::new
         .build()
 });
 
+/// Segments whose long-retention slices were copied to a segment of their own so
+/// the rest could expire, by prefix (DEV-1128).
+///
+/// A burst when a prefix is first maintained under `retention_scope=topic`, then
+/// about one per segment that mixes retentions. The originals are counted by
+/// [`SEGMENTS_EXPIRED`] once they go.
+pub(super) static SEGMENTS_CARVED: LazyLock<Counter<u64>> = LazyLock::new(|| {
+    METER
+        .u64_counter("tansu_prefix_segments_carved")
+        .with_description("segments whose long-retention slices were carved out, by prefix")
+        .build()
+});
+
+/// Segments `retention_scope=topic` would delete now, by prefix (DEV-1128).
+/// Recorded only under `dry-run`, for prefixes whose topics disagree on their
+/// retention.
+pub(super) static EXPIRY_DRY_RUN_SEGMENTS: LazyLock<Gauge<u64>> = LazyLock::new(|| {
+    METER
+        .u64_gauge("tansu_prefix_expiry_dry_run_segments")
+        .with_description("segments retention_scope=topic would delete, by prefix")
+        .build()
+});
+
+/// The region bytes that go with [`EXPIRY_DRY_RUN_SEGMENTS`], less the slices
+/// that would be carved out and kept.
+pub(super) static EXPIRY_DRY_RUN_BYTES: LazyLock<Gauge<u64>> = LazyLock::new(|| {
+    METER
+        .u64_gauge("tansu_prefix_expiry_dry_run_bytes")
+        .with_description("sub-stream region bytes retention_scope=topic would reclaim, by prefix")
+        .build()
+});
+
+/// How many of [`EXPIRY_DRY_RUN_SEGMENTS`] would be carved first.
+pub(super) static EXPIRY_DRY_RUN_CARVES: LazyLock<Gauge<u64>> = LazyLock::new(|| {
+    METER
+        .u64_gauge("tansu_prefix_expiry_dry_run_carves")
+        .with_description("segments retention_scope=topic would carve before deleting, by prefix")
+        .build()
+});
+
 /// Prefix-ticks on which retention deleted nothing, by `reason` (#509).
 ///
 /// Every variant is a *correct* outcome — this is not an error counter. It

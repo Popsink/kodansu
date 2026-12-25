@@ -2454,6 +2454,14 @@ fn coalesce_tuning(storage: &Url) -> CoalesceTuning {
                     .inspect_err(|err| warn!(storage = %storage, key = "prefix_compact_seen_keys", value, ?err))
                     .ok();
             }
+            "retention_scope" => {
+                tuning.retention_scope = value
+                    .parse()
+                    .inspect_err(
+                        |err| warn!(storage = %storage, key = "retention_scope", value, ?err),
+                    )
+                    .ok();
+            }
             "maintenance_recency" => {
                 tuning.maintenance_recency = human_units::Duration::from_str(value)
                     .map(|duration| duration.0)
@@ -3165,6 +3173,27 @@ mod tests {
         let empty = coalesce_tuning(&Url::parse("s3://tansu/")?);
         assert_eq!(None, empty.prefix_compact_min_segments);
         assert_eq!(None, empty.prefix_compact_region_bytes);
+        Ok(())
+    }
+
+    /// `?retention_scope=` (DEV-1128): a value it does not know leaves the
+    /// default, which deletes nothing new.
+    #[cfg(feature = "dynostore")]
+    #[test]
+    fn coalesce_tuning_parses_retention_scope() -> Result<()> {
+        use crate::dynostore::RetentionScope;
+
+        for (value, expected) in [
+            ("prefix", Some(RetentionScope::Prefix)),
+            ("dry-run", Some(RetentionScope::DryRun)),
+            ("topic", Some(RetentionScope::Topic)),
+            ("everything", None),
+        ] {
+            let url = Url::parse(&format!("s3://tansu/?retention_scope={value}"))?;
+            assert_eq!(expected, coalesce_tuning(&url).retention_scope);
+        }
+
+        assert_eq!(RetentionScope::DryRun, RetentionScope::default());
         Ok(())
     }
 

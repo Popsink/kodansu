@@ -494,9 +494,10 @@ Segments are keyed by a monotonic sequence, not by offset; each carries a
 self-describing footer with every `(topic, partition)` sub-stream's offset
 range, byte range and max timestamp. Any replica may append to any prefix: the
 create-only segment-sequence CAS is the offset arbiter (#86), so there is no
-lease and no cross-broker produce routing. Retention is whole-segment,
-per-prefix, under a uniform retention (the longest `retention.ms` among the
-prefix's topics).
+lease and no cross-broker produce routing. Retention is whole-segment and
+per-prefix. By default it is uniform, under the longest `retention.ms` among the
+prefix's topics; `retention_scope=topic` holds each topic to its own (see
+[Mixed retentions in one prefix](#mixed-retentions-in-one-prefix-dev-1128)).
 
 | Query param | Default | Meaning |
 |---|---|---|
@@ -506,6 +507,7 @@ prefix's topics).
 | `prefix_compact_target_bytes` | `16m` | Target size of a merged segment. Kept modest because the merged create currently shares the producer tail create-CAS namespace (#130); a larger target lengthens each merged PUT, loses the create race more often, and re-uploads its whole payload on retry, amplifying S3 write cost. The live segment count is bounded by `prefix_compact_min_segments` (a count trigger), not by this size. |
 | `prefix_compact_region_bytes` | `1m` | Largest sub-stream region a compaction writes (#610). A sub-stream with more bytes than this in a merged segment is split, at batch boundaries, into several footer entries. A `Fetch` reads each region it needs with one ranged GET over the whole region, so this bounds what a consumer catching up through a compacted backlog reads per round trip: about its fetch budget plus two regions. Before the cap, a sub-stream was one region of up to `prefix_compact_target_bytes`, re-read on every `Fetch` (measured at 44x the bytes served with a 64 MiB target). Raising it saves footer entries, one per region, at the cost of read amplification; `0` restores one region per sub-stream. |
 | `prefix_compact_keep_hot` | `16` | Newest segments never compacted (leaves the active tail alone). |
+| `retention_scope` | `dry-run` | Whose `retention.ms` expires a shared segment (DEV-1128). `prefix`: the longest among the prefix's topics. `dry-run`: the same, while reporting per prefix what `topic` would delete. `topic`: each topic's own. **Switching to `topic` permanently deletes the backlog the longest retention was holding** — read [the section below](#mixed-retentions-in-one-prefix-dev-1128) first. Only replicas that run maintenance act on it; set the same value on all of them. |
 | `prefix_maintenance_concurrency` | `4` | Prefixes one maintainer compacts at once. Merges of one prefix are serial (one compaction lease, one tail), so a maintainer merges this many prefixes' worth and a hot prefix without a slot waits for one. Each slot holds up to `prefix_compact_target_bytes` of inputs plus the merged payload. Raise it to the number of hot prefixes when the maintainer's memory allows. On `gs://` each merge rewrites its prefix's `seq-floor.json`, which GCS paces at one write per second, so one prefix lands about one merge per second and a maintainer merges about `min(this, hot prefixes) × segments per run` per second: on a latency model of the bucket, 7 hot prefixes with runs of 22 merged 72 segments/s at `4` and 145/s at `8` (DEV-662). |
 | `maintenance_interval` | `10m` | How often this replica runs retention + compaction. `never` disables it entirely — the setting for a serving broker fleet that leaves storage maintenance to a dedicated maintainer. Do not spell that as a very large duration: a period still schedules a pass on every replica at once when it comes round. Ticks are wall-clock aligned, so replicas share a schedule whatever time their pods started. Evicting idle coordinator group state is *not* on this clock and keeps running under `never`. |
 | `maintenance_recency` | `9m` | A prefix maintained (compacted/expired) within this window is skipped by other maintainer replicas. The replica that holds it claims it again (DEV-683). Set to ~0.9× your `maintenance_interval`; `0` disables (every maintainer works every prefix). |
@@ -533,7 +535,7 @@ The defaults reproduce the pre-#464 derivation byte for byte, so a storage URL
 carrying neither key keeps its exact object layout.
 
 Get this wrong in either direction and the epic stops paying. Too coarse and
-unrelated tenants share a segment — and therefore share a *retention*, since
+unrelated tenants share a segment — and therefore, unless `retention_scope=topic`, share a *retention*, since
 retention is whole-segment and per-prefix under the longest `retention.ms` in
 the prefix. Too fine and every topic is its own prefix, which is one PUT per
 topic per flush: the bill #56 exists to remove.
@@ -870,6 +872,42 @@ from its config — so pair it with `no_threshold` when you want prefixes.
 
 An absent `cleanup.policy` is **not** exempt: it falls through to Kafka's default,
 `delete` at 7 days (#223).
+
+### Mixed retentions in one prefix (DEV-1128)
+
+One retain-forever topic used to stop retention for its whole prefix: a
+connector's schema history, kept forever on purpose, held every data segment
+beside it. `retention_scope=topic` judges each slice of a segment by its own
+topic's `retention.ms`:
+
+- A segment is considered once everything in it is older than the shortest
+  retention in it. Slices that a longer retention still keeps are then **carved**:
+  copied, unchanged, to a segment of their own. The original goes once the copy is
+  durable and indexed.
+- Only the head of a partition is ever trimmed (#471), as before.
+- Compaction does not merge carved segments with short-retention ones.
+- A deleted topic's slices keep the longest retention in the prefix, since their
+  own can no longer be read. They are carved, so they hold nothing else back.
+- Compact-only topics stay exempt.
+- A pass carves at most 256 segments per prefix, and the next one continues.
+
+The default, `dry-run`, deletes nothing new. For each prefix whose topics disagree
+on their retention it reports, once per maintenance pass:
+
+| Series | Type | Reading |
+|---|---|---|
+| `tansu_prefix_expiry_dry_run_segments{prefix}` | gauge | Segments `topic` would delete now. |
+| `tansu_prefix_expiry_dry_run_bytes{prefix}` | gauge | Region bytes it would reclaim, less the slices it would carve and keep. |
+| `tansu_prefix_expiry_dry_run_carves{prefix}` | gauge | Segments it would carve first. |
+| `tansu_prefix_segments_carved_total{prefix}` | counter | Under `topic`: segments carved. |
+
+Before switching a cluster to `topic`, check that nobody relies on data older than
+its configured retention, and that no consumer group is still behind it. The first
+passes delete the whole backlog, and going back to `prefix` does not restore it.
+
+Under `topic`, `tansu_prefix_oldest_retained_timestamp_ms` follows the carved
+segments, so on a prefix with a retain-forever topic it stays at the age of that
+topic's oldest records. Use `tansu_prefix_segments_live` there to see the plateau.
 
 ## The Azure transaction bill
 

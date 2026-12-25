@@ -78,200 +78,45 @@ impl DynoStore {
         self.prefixes.record_oldest_retained(prefix, oldest_ms)
     }
 
-    /// Delete every segment under `prefix` whose records are all older than
-    /// `threshold_ms` (#61). A segment is written atomically, so all its
-    /// sub-streams share an append time; it is expirable only when the newest
-    /// record across **every** sub-stream (the max footer timestamp, falling back
-    /// to the object's append time when record timestamps are unset) is past the
-    /// threshold — never dropping a segment while any topic in it is still live.
-    /// A segment is also expirable, regardless of age, when every sub-stream
-    /// slice in it ends at/below that sub-stream's truncation floor (#176) —
-    /// best-effort, from in-process-cached floors only (an unknown floor
-    /// defers, never forces, the reclaim). Deletes in bounded `DeleteObjects`
-    /// chunks and refreshes the per-prefix skip hint from what survived.
+    /// Delete the segments of `prefix` that retention no longer keeps (#61).
+    ///
+    /// A segment multiplexes many topics and is deleted whole, so it goes only
+    /// once every slice in it may: past its topic's threshold with nothing kept
+    /// below it, or below its truncation floor (#176). Which those are is
+    /// [`Self::plan_expiry`]'s decision, made from the cached footers. Where
+    /// topics disagree on their retention, the slices that outlive their
+    /// segment are first copied to one of their own (DEV-1128). Deletes in
+    /// bounded `DeleteObjects` chunks and refreshes the per-prefix skip hint
+    /// from what survived.
     pub(super) async fn expire_prefix_segments(
         &self,
         prefix: &str,
-        threshold_ms: i64,
+        thresholds: impl Into<RetentionThresholds>,
     ) -> Result<u64> {
+        let thresholds = thresholds.into();
         self.refresh_prefix_index(prefix).await?;
 
-        // Decide from the cached footers (no per-segment footer GET). A segment
-        // is expirable when its newest record across every sub-stream (max
-        // footer timestamp, or the object append time when record timestamps are
-        // unset) is past the threshold — so a live topic never loses a shared
-        // segment — OR when every sub-stream slice in it ends at/below that
-        // sub-stream's truncation floor (#176, fully-truncated reclaim).
-        //
-        // Snapshot the decision inputs under the index lock, then evaluate
-        // the floors OUTSIDE it: `cached_truncate` takes the `watermarks` /
-        // `truncate_floors` locks, and nesting those under `prefix_index`
-        // would set up a lock-order hazard for no benefit.
-        let segments_snapshot: Vec<SegmentExpirySnapshot> = {
-            let index = self.prefixes.index()?;
+        let mut plan = self.plan_expiry(prefix, &thresholds, true)?;
+        let mut claims = Vec::new();
 
-            index
-                .get(prefix)
-                .map(|entry| {
-                    entry
-                        .segments
-                        .iter()
-                        .map(|(seq, cached)| {
-                            let newest = cached
-                                .footer
-                                .entries
-                                .iter()
-                                .map(|e| e.max_timestamp)
-                                .max()
-                                .unwrap_or(i64::MIN);
-                            let age_ms = if newest > 0 {
-                                newest
-                            } else {
-                                cached.last_modified_ms
-                            };
-                            let ends = cached
-                                .footer
-                                .entries
-                                .iter()
-                                .map(|e| {
-                                    (
-                                        e.substream(),
-                                        e.topic.to_string(),
-                                        e.partition,
-                                        e.base_offset + e.record_count,
-                                    )
-                                })
-                                .collect();
-
-                            (*seq, age_ms, ends)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-
-        let mut aged: BTreeSet<u64> = BTreeSet::new();
-        let mut truncated: BTreeSet<u64> = BTreeSet::new();
-
-        for (seq, age_ms, ends) in &segments_snapshot {
-            // Fully truncated (#176): every sub-stream slice ends at/below its
-            // truncation floor, so the segment holds only logically-deleted
-            // records — reclaimable regardless of age. Floors come from
-            // in-process caches ONLY (`cached_truncate`: zero object requests
-            // on this maintain path — re-reading N per-partition watermark
-            // objects here is the request class this design exists to kill).
-            // Reclaim is best-effort: an unknown floor makes the slice look
-            // live and DEFERS reclaim — the safe direction — until this
-            // process warms that partition's watermark (its own cold read, or
-            // it served the DeleteRecords itself); age-based retention still
-            // bounds the physical debt.
-            let mut fully_truncated = !ends.is_empty();
-            for (_, topic, partition, end) in ends {
-                let tp = Topition::new(topic.as_str(), *partition);
-                if self.cached_truncate(&tp)?.is_none_or(|floor| floor < *end) {
-                    fully_truncated = false;
-                    break;
-                }
+        if !plan.carve.is_empty() {
+            if self.acquire_compaction_lease(prefix).await.is_err() {
+                debug!(prefix, "yielding segment expiry to the lease holder");
+                EXPIRY_SKIPPED.add(1, &[KeyValue::new("reason", "lease_held_elsewhere")]);
+                return Ok(0);
             }
 
-            if fully_truncated {
-                _ = truncated.insert(*seq);
-            } else if *age_ms < threshold_ms {
-                _ = aged.insert(*seq);
-            }
+            claims = self.carve_outlived_slices(prefix, &thresholds).await?;
+            plan = self.plan_expiry(prefix, &thresholds, false)?;
         }
 
-        // Age alone must not expire a segment out of the MIDDLE of a
-        // sub-stream's offset space (the 08-31 loss). Retention is keyed on
-        // record timestamps, and on a sub-stream whose offset order and
-        // timestamp order disagree — a CDC backfill stamping source
-        // timestamps, or any prefix #461's zombie era disordered — an all-old
-        // segment can sit between two segments that survive. Kafka's
-        // `deleteOldSegments` walks the log in offset order and stops at the
-        // first segment it keeps; deleting past that point is what put the
-        // fleet's 08-24 incident records into 621 fetch-verified mid-log holes
-        // exactly seven days later, minute by minute as each segment's newest
-        // record crossed the rolling threshold. #290 met the same shape at the
-        // tail and certified the destroyed range so a parked fetch fails loud;
-        // this stops the destruction itself.
-        //
-        // So: an aged segment expires only while every surviving segment of
-        // each sub-stream it holds sits wholly ABOVE it — the maximal
-        // expirable head prefix of the fenced (servable) view. A superseded
-        // slice is not in that view and neither blocks nor is blocked: its
-        // offsets are served by the superseding segment, which answers for
-        // them itself. A retained segment is itself a blocker, so demotion
-        // iterates to a fixpoint — one segment kept for a fresh co-tenant
-        // shelters everything above it, exactly as it sheltered them before a
-        // merge regrouped the slices (the #469-exposed half of the loss).
-        //
-        // The deliberate cost: mid-log expired records are retained until
-        // everything below them expires too — physical debt on a disordered
-        // sub-stream, bounded by its disorder horizon, and the price of never
-        // deleting a record a fetch below the high watermark can still reach.
-        // A fully-truncated segment (#176) is exempt: every offset it holds is
-        // below a DeleteRecords floor, so nothing observable sits above it.
-        if !aged.is_empty() {
-            let substream_keys: BTreeSet<(Substream, i32)> = segments_snapshot
-                .iter()
-                .flat_map(|(_, _, ends)| {
-                    ends.iter()
-                        .map(|(substream, _, partition, _)| (substream.clone(), *partition))
-                })
-                .collect();
-
-            // Each sub-stream's fenced order, resolved ONCE. The view is a
-            // function of the cached index, which nothing here mutates — only
-            // `aged` changes as the fixpoint runs — so re-deriving it per
-            // iteration would re-take the `prefix_index` lock and re-scan every
-            // segment of the prefix per sub-stream per pass. On the fleet's
-            // worst prefix that is 25 779 segments against a few hundred
-            // sub-streams, on the path this whole change exists to make safe.
-            let mut orders: Vec<Vec<u64>> = Vec::with_capacity(substream_keys.len());
-            for (substream, partition) in &substream_keys {
-                orders.push(
-                    self.valid_substream_segments(prefix, substream, *partition)?
-                        .into_iter()
-                        .map(|fenced| fenced.seq)
-                        .collect(),
-                );
-            }
-
-            loop {
-                let mut demoted = false;
-
-                for order in &orders {
-                    let mut blocked = false;
-                    for seq in order {
-                        if blocked {
-                            demoted |= aged.remove(seq);
-                        } else if !aged.contains(seq) && !truncated.contains(seq) {
-                            blocked = true;
-                        }
-                    }
-                }
-
-                if !demoted {
-                    break;
-                }
-            }
-        }
-
-        let mut expirable: Vec<u64> = Vec::new();
-        let mut affected: BTreeSet<(Substream, String, i32)> = BTreeSet::new();
-        let mut surviving_oldest_ms: Option<i64> = None;
-
-        for (seq, age_ms, ends) in &segments_snapshot {
-            if aged.contains(seq) || truncated.contains(seq) {
-                expirable.push(*seq);
-                for (substream, topic, partition, _) in ends {
-                    _ = affected.insert((substream.clone(), topic.clone(), *partition));
-                }
-            } else {
-                surviving_oldest_ms =
-                    Some(surviving_oldest_ms.map_or(*age_ms, |o: i64| o.min(*age_ms)));
-            }
-        }
+        let ExpiryPlan {
+            expirable,
+            affected,
+            surviving_oldest_ms,
+            bytes: expired_bytes,
+            ..
+        } = plan;
 
         self.record_prefix_oldest_retained(prefix, surviving_oldest_ms)?;
 
@@ -351,7 +196,6 @@ impl DynoStore {
         // asks, which is rare, and the answer costs a conditional GET.
         let mut live_topics: BTreeMap<&String, bool> = BTreeMap::new();
 
-        let expirable_seqs: BTreeSet<u64> = expirable.iter().copied().collect();
         for (substream, topic, partition) in &affected {
             if current.get(topic) != Some(substream) {
                 debug!(
@@ -365,7 +209,7 @@ impl DynoStore {
             let tail = segments.last().map(FencedSegment::end);
             let surviving = segments
                 .iter()
-                .filter(|fenced| !expirable_seqs.contains(&fenced.seq))
+                .filter(|fenced| !expirable.contains(&fenced.seq))
                 .map(FencedSegment::end)
                 .max();
 
@@ -425,36 +269,14 @@ impl DynoStore {
             }
         }
 
-        // Size what is about to go, while the index still names it:
-        // `retire_segments` prunes these entries, so after it there is nothing
-        // left to measure. Summing `byte_len` from the cached footers keeps
-        // [`EXPIRY_BYTES_RECLAIMED`] free of object reads and of a size field on
-        // `CachedSegment` — the index is the term #476 is trying to shrink, so
-        // retention's own accounting must not grow it — and makes the figure a
-        // data-region total, each object's footer excluded.
-        //
-        // Over `expirable` rather than the whole prefix: a scan that finds nothing
-        // to expire is the common case (the mid-log fence, #471, holds old
-        // segments back routinely), and the fleet's worst prefix carries 25 779
-        // segments. This is O(expired), not O(prefix).
-        let expired_bytes: u64 = {
-            let index = self.prefixes.index()?;
-
-            index
-                .get(prefix)
-                .map(|entry| {
-                    expirable
-                        .iter()
-                        .filter_map(|seq| entry.segments.get(seq))
-                        .flat_map(|cached| cached.footer.entries.iter())
-                        .map(|e| e.byte_len)
-                        .sum()
-                })
-                .unwrap_or_default()
-        };
-
         // Floor before delete, then prune (#77) — see [`Self::retire_segments`].
-        let deleted = self.retire_segments(prefix, &expirable).await?;
+        // The claims of this pass's carves go too, as a per-key rewrite's do
+        // (DEV-662), and are not counted as expired segments.
+        let retired: Vec<u64> = expirable.iter().chain(&claims).copied().collect();
+        let deleted = self
+            .retire_segments(prefix, &retired)
+            .await?
+            .saturating_sub(claims.len() as u64);
 
         // Report what retention removed (#509), after the delete rather than from
         // `expirable`, so a counter never claims a bucket shrank on a delete that
@@ -464,7 +286,7 @@ impl DynoStore {
         // no partial-success branch — that shape cannot occur, and writing one
         // would only invent a case in which the bytes go uncounted.
         //
-        // Bytes were measured above, before the prune took the entries away.
+        // Bytes were measured by the plan, before the prune took the entries away.
         if deleted > 0 {
             let prefix_label = [KeyValue::new("prefix", prefix.to_string())];
 
@@ -864,19 +686,19 @@ impl DynoStore {
         Ok(true)
     }
 
-    /// Whole-segment retention across all coalesced prefixes (#61). Groups the
-    /// topics by connector prefix and expires each prefix's segments under one
-    /// **uniform** retention — the longest `retention.ms` among the prefix's
-    /// topics, so a per-topic override can never delete a shared segment early
-    /// (heterogeneous per-topic retention is not honoured in coalesced mode, per
-    /// the epic; the longest wins). Every non-compacted topic counts: Kafka's
-    /// default `cleanup.policy` is `delete`, and a topic with no explicit policy
-    /// still coalesces into the shared segments, so it must be included in the
-    /// max — otherwise a sibling's shorter retention could delete its data (#61
-    /// review fix). `retention.ms=-1` (retain forever) makes the whole prefix
-    /// infinite. Compacted topics never reach segments (legacy path at produce)
-    /// unless segment-routed (#175): a compact-only topic's dedicated prefix
-    /// gets no threshold at all, `compact,delete` gets the topic's own.
+    /// The retention thresholds of every coalesced prefix (#61): each topic's
+    /// own, and the longest and shortest among the prefix's topics.
+    ///
+    /// Which of them expire a segment is [`RetentionScope`]'s to say. The
+    /// longest is always safe, since it can never delete a shared segment
+    /// early, and one `retention.ms=-1` topic makes it infinite for the whole
+    /// prefix; the per-topic ones are what DEV-1128 added. Every non-compacted
+    /// topic counts: Kafka's default `cleanup.policy` is `delete`, and a topic
+    /// with no explicit policy still coalesces into the shared segments —
+    /// otherwise a sibling's shorter retention could delete its data (#61
+    /// review fix). Compacted topics never reach segments (legacy path at
+    /// produce) unless segment-routed (#175): a compact-only topic's dedicated
+    /// prefix gets no threshold at all, `compact,delete` gets the topic's own.
     ///
     /// A prefix whose last topic has been *deleted* keeps its threshold from
     /// its retired-prefix marker (#532): the topics here are the live ones, and
@@ -892,8 +714,10 @@ impl DynoStore {
         &self,
         now_ms: i64,
         owned: Option<&BTreeSet<String>>,
-    ) -> Result<BTreeMap<String, i64>> {
-        let mut retention_by_prefix: BTreeMap<String, i64> = BTreeMap::new();
+    ) -> Result<BTreeMap<String, RetentionThresholds>> {
+        // The longest and the shortest retention of each prefix.
+        let mut retention_by_prefix: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+        let mut topics = TopicRetentions::new();
         let mut exempt_prefixes: BTreeSet<String> = BTreeSet::new();
         let mut exempt_topics = 0u64;
 
@@ -941,6 +765,10 @@ impl DynoStore {
                     self.routed_prefix(&Topition::new(metadata.topic.name.clone(), 0), true),
                 );
                 exempt_topics += 1;
+
+                // Its slices can still sit in a shared prefix, from before the
+                // policy was altered: they are kept there as well (DEV-1128).
+                _ = topics.insert(metadata.topic.name.clone(), (metadata.id, i64::MAX));
                 continue;
             }
 
@@ -951,6 +779,7 @@ impl DynoStore {
             // Read through the shared helper, which is also what a retiring
             // topic records in its prefix's marker (#532).
             let retention_ms = Self::effective_retention_ms(&metadata.topic);
+            _ = topics.insert(metadata.topic.name.clone(), (metadata.id, retention_ms));
 
             for partition in 0..metadata.topic.num_partitions {
                 let prefix = self.routed_prefix(
@@ -960,12 +789,11 @@ impl DynoStore {
 
                 _ = retention_by_prefix
                     .entry(prefix)
-                    .and_modify(|existing| {
-                        if retention_ms > *existing {
-                            *existing = retention_ms;
-                        }
+                    .and_modify(|(longest, shortest)| {
+                        *longest = (*longest).max(retention_ms);
+                        *shortest = (*shortest).min(retention_ms);
                     })
-                    .or_insert(retention_ms);
+                    .or_insert((retention_ms, retention_ms));
             }
         }
 
@@ -983,32 +811,61 @@ impl DynoStore {
                 continue;
             }
 
-            _ = retention_by_prefix.insert(prefix, retention_ms);
+            _ = retention_by_prefix.insert(prefix, (retention_ms, retention_ms));
         }
 
-        Ok(retention_by_prefix
+        let topics = Arc::new(topics);
+        let thresholds: BTreeMap<String, RetentionThresholds> = retention_by_prefix
+            .into_iter()
+            .map(|(prefix, (longest_ms, shortest_ms))| {
+                (
+                    prefix,
+                    RetentionThresholds::new(topics.clone(), now_ms, longest_ms, shortest_ms),
+                )
+            })
+            .collect();
+
+        self.prefixes.set_thresholds(
+            thresholds
+                .iter()
+                .map(|(prefix, thresholds)| (prefix.clone(), self.applied_thresholds(thresholds)))
+                .collect(),
+        )?;
+
+        Ok(thresholds
             .into_iter()
             // Honour this tick's maintenance claim (#126): only expire prefixes
             // this replica owns. `None` = no sharding (every prefix).
             .filter(|(prefix, _)| owned.is_none_or(|owned| owned.contains(prefix)))
-            .map(|(prefix, retention_ms)| (prefix, now_ms.saturating_sub(retention_ms)))
             .collect())
     }
 
-    /// Expire `prefix`'s segments older than `threshold_ms`, skipping the work
-    /// entirely when the oldest-retained hint proves nothing can be past the
-    /// threshold yet (#49) — no LIST, no lease round-trip.
+    /// Expire `prefix`'s segments under the thresholds this deployment applies,
+    /// skipping the work entirely when the oldest-retained hint proves nothing
+    /// can be past the shortest retention yet (#49) — no LIST, no lease
+    /// round-trip. Under [`RetentionScope::DryRun`], also report what each
+    /// topic's own retention would delete.
     ///
     /// Both outcomes report [`OLDEST_RETAINED`], so the plateau signal's cadence
     /// is the prefix-tick and not "did this prefix expire something" (#544).
     pub(super) async fn expire_prefix_segments_if_due(
         &self,
         prefix: &str,
-        threshold_ms: i64,
+        thresholds: impl Into<RetentionThresholds>,
     ) -> Result<u64> {
+        let thresholds = thresholds.into();
+
+        if self.tuning.retention_scope == RetentionScope::DryRun && thresholds.is_mixed() {
+            _ = self
+                .report_expiry_dry_run(prefix, &thresholds)
+                .await
+                .inspect_err(|err| warn!(?err, prefix, "expiry dry run"));
+        }
+
+        let applied = self.applied_thresholds(&thresholds);
         let hint = self.prefix_oldest_retained(prefix)?;
 
-        if !maybe_expirable(hint, threshold_ms) {
+        if !maybe_expirable(hint, applied.shortest) {
             // The plateau signal on the fast path (#544). It used to live only
             // inside `expire_prefix_segments`, below this gate, which made the
             // gauge silent for exactly the prefixes whose retention window is
@@ -1028,7 +885,7 @@ impl DynoStore {
             return Ok(0);
         }
 
-        self.expire_prefix_segments(prefix, threshold_ms)
+        self.expire_prefix_segments(prefix, applied)
             .await
             .inspect_err(|err| error!(?err, prefix))
     }

@@ -48,8 +48,8 @@ use object_store::path::Path;
 
 use super::{
     CachedWatermark, DynoStore, GroupOffsets, HeldLease, OffsetHint, OptiCon, PrefixIndex,
-    ProducerDetail, ProducerId, RetiredPrefixCache, SegmentReadTrace, ServedEnd, Topic, TopicIndex,
-    TopicMetadata, TopicRouting, Watermark, commits::GroupCommits,
+    ProducerDetail, ProducerId, RetentionThresholds, RetiredPrefixCache, SegmentReadTrace,
+    ServedEnd, Topic, TopicIndex, TopicMetadata, TopicRouting, Watermark, commits::GroupCommits,
 };
 use crate::{Error, METER, Result, Topition};
 
@@ -839,6 +839,11 @@ pub(super) struct PrefixCaches {
     /// retention. Same lower-bound soundness as the per-partition hint.
     oldest_retained: LockedMap<String, i64>,
 
+    /// The retention thresholds the last maintenance tick applied to each
+    /// prefix, so compaction can tell the segments a longer retention keeps
+    /// from the rest (DEV-1128). Replaced whole every tick.
+    thresholds: LockedMap<String, RetentionThresholds>,
+
     /// Etag-delta cache of the cluster's retired-prefix markers (#532): prefix ->
     /// (last-seen etag, marker). A marker changes only when another topic on the
     /// same prefix is deleted, so refreshing it costs the LIST and nothing else —
@@ -1029,6 +1034,21 @@ impl PrefixCaches {
         })
     }
 
+    /// The thresholds last applied to `prefix` (DEV-1128), or `None` when it has
+    /// none or no tick has run.
+    pub(super) fn thresholds_of(&self, prefix: &str) -> Result<Option<RetentionThresholds>> {
+        self.thresholds
+            .read(|thresholds| thresholds.get(prefix).cloned())
+    }
+
+    /// Replace the thresholds of every prefix (DEV-1128).
+    pub(super) fn set_thresholds(
+        &self,
+        applied: BTreeMap<String, RetentionThresholds>,
+    ) -> Result<()> {
+        self.thresholds.write(|thresholds| *thresholds = applied)
+    }
+
     /// Whether this process has already reconciled `prefix`'s served ends (#290).
     pub(super) fn served_end_reconciled(&self, prefix: &str) -> Result<bool> {
         self.served_end_reconciled
@@ -1079,6 +1099,7 @@ impl PrefixCaches {
             ("prefix_index", self.index.len()),
             ("segment_seqs", self.segment_seqs.len()),
             ("oldest_retained_prefix", self.oldest_retained.len()),
+            ("retention_thresholds", self.thresholds.len()),
             (
                 "retired_prefixes",
                 self.retired.lock().map_or(0, |cached| cached.len()),

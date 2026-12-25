@@ -179,6 +179,9 @@ pub(super) struct Tuning {
     /// Kafka-style dirty map is the follow-up if a real workload hits this.
     pub(super) prefix_compact_seen_keys: usize,
 
+    /// Whose `retention.ms` expires a shared segment (DEV-1128).
+    pub(super) retention_scope: super::RetentionScope,
+
     /// Prefixes one maintainer maintains at once (DEV-662), at least one.
     pub(super) prefix_maintenance_concurrency: usize,
 
@@ -235,6 +238,7 @@ impl Tuning {
             prefix_compact_keep_hot,
             prefix_compact_region_bytes,
             prefix_compact_seen_keys,
+            retention_scope,
             prefix_maintenance_concurrency,
             maintenance_recency,
             maintenance_pass_budget,
@@ -264,6 +268,7 @@ impl Tuning {
             prefix_compact_keep_hot,
             prefix_compact_region_bytes,
             prefix_compact_seen_keys,
+            retention_scope,
             prefix_maintenance_concurrency,
             maintenance_recency,
             maintenance_pass_budget,
@@ -297,6 +302,7 @@ impl Tuning {
             prefix_compact_keep_hot: DynoStore::PREFIX_COMPACT_KEEP_HOT,
             prefix_compact_region_bytes: DynoStore::PREFIX_COMPACT_REGION_BYTES,
             prefix_compact_seen_keys: DynoStore::PREFIX_COMPACT_SEEN_KEYS,
+            retention_scope: super::RetentionScope::default(),
             prefix_maintenance_concurrency: DynoStore::PREFIX_MAINTENANCE_CONCURRENCY,
             maintenance_recency: DynoStore::MAINTENANCE_RECENCY,
             maintenance_pass_budget: DynoStore::MAINTENANCE_PASS_BUDGET,

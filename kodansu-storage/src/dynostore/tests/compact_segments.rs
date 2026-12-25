@@ -208,7 +208,12 @@ async fn compact_only_prefix_has_no_retention_threshold() -> Result<(), Error> {
     assert!(!thresholds.contains_key("org.env.conn.config"));
 
     // `compact,delete`: its own retention on its own dedicated prefix.
-    assert_eq!(Some(&(now - 60_000)), thresholds.get("org.env.conn.status"));
+    assert_eq!(
+        Some(now - 60_000),
+        thresholds
+            .get("org.env.conn.status")
+            .map(|thresholds| thresholds.longest)
+    );
 
     // The delete-policy sibling keeps the shared prefix's threshold, as today.
     assert!(thresholds.contains_key("org.env.conn"));
