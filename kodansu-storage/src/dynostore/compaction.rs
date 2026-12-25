@@ -386,9 +386,9 @@ pub(super) fn capped_regions(substreams: Vec<SubstreamWrite>, cap: usize) -> Vec
     capped
 }
 
-/// The time retention ages `cached` by, as `expire_prefix_segments` does: its
+/// The time retention ages `cached` by: its
 /// newest record, or the object's append time when timestamps are unset.
-fn retention_age_ms(cached: &CachedSegment) -> i64 {
+pub(super) fn retention_age_ms(cached: &CachedSegment) -> i64 {
     let newest = cached
         .footer
         .entries
@@ -413,6 +413,9 @@ struct RunBounds<'a> {
     skips: usize,
     quarantined: &'a BTreeSet<u64>,
     seams: &'a BTreeSet<u64>,
+    /// The segments only a longer retention keeps (DEV-1128). A run holds
+    /// nothing but these, or none.
+    outlived: &'a BTreeSet<u64>,
     armed: bool,
 }
 
@@ -480,6 +483,21 @@ impl RunBounds<'_> {
 
             if stepped.overlaps(&spans) {
                 break;
+            }
+
+            // Stepped over for good, where the ones below may be folded back:
+            // merging a carved segment with short-retention ones would freeze
+            // the prefix again (DEV-1128).
+            if self.outlived.contains(&seq) != self.outlived.contains(&segs[0].0) {
+                if skipped >= self.skips || union.overlaps(&spans) {
+                    break;
+                }
+
+                for (key, from, to) in spans {
+                    stepped.insert(key, from, to);
+                }
+                skipped += 1;
+                continue;
             }
 
             let joined = union.joined(&spans);
@@ -1139,11 +1157,13 @@ impl DynoStore {
         seams: &BTreeSet<u64>,
         armed: bool,
     ) -> Result<(Vec<u64>, i64)> {
+        let outlived = self.outlived_segments(prefix)?;
         let bounds = RunBounds {
             target: self.tuning.prefix_compact_target_bytes,
             skips: if armed { 0 } else { Self::COMPACT_RUN_SKIPS },
             quarantined,
             seams,
+            outlived: &outlived,
             armed,
         };
         let mut served = BTreeMap::new();
@@ -1184,6 +1204,29 @@ impl DynoStore {
         }
 
         Ok((Vec::new(), i64::MIN))
+    }
+
+    /// The segments of `prefix` only a longer retention keeps (DEV-1128), by the
+    /// thresholds the last maintenance tick applied. Empty where the prefix's
+    /// topics agree, and under any scope but [`RetentionScope::Topic`].
+    fn outlived_segments(&self, prefix: &str) -> Result<BTreeSet<u64>> {
+        let Some(thresholds) = self
+            .prefixes
+            .thresholds_of(prefix)?
+            .filter(RetentionThresholds::is_mixed)
+        else {
+            return Ok(BTreeSet::new());
+        };
+
+        self.prefixes.index().map(|index| {
+            index
+                .get(prefix)
+                .into_iter()
+                .flat_map(|entry| &entry.segments)
+                .filter(|(_, cached)| thresholds.is_outlived(cached))
+                .map(|(seq, _)| *seq)
+                .collect()
+        })
     }
 
     /// How many of `run`'s leading segments selection may merge without
@@ -1325,11 +1368,11 @@ impl DynoStore {
             .map(|since| since.as_millis() as i64)
             .unwrap_or_default();
         let owned = BTreeSet::from([prefix.to_owned()]);
-        let Some(threshold) = self
+        let Some(thresholds) = self
             .segment_retention_thresholds(now_ms, Some(&owned))
             .await?
             .get(prefix)
-            .copied()
+            .map(|thresholds| self.applied_thresholds(thresholds))
         else {
             return Ok(floor);
         };
@@ -1342,7 +1385,9 @@ impl DynoStore {
         for fenced in fenced {
             if segments
                 .and_then(|segments| segments.get(&fenced.seq))
-                .is_none_or(|cached| retention_age_ms(cached) >= threshold)
+                .is_none_or(|cached| {
+                    !(thresholds.is_due(cached) && thresholds.is_expired(cached, &fenced.entry))
+                })
             {
                 start = start.max(fenced.served_from);
                 break;

@@ -234,8 +234,8 @@ impl DynoStore {
 
             async move {
                 let deleted = match thresholds.get(&prefix) {
-                    Some(&threshold_ms) => self
-                        .expire_prefix_segments_if_due(&prefix, threshold_ms)
+                    Some(thresholds) => self
+                        .expire_prefix_segments_if_due(&prefix, thresholds.clone())
                         .await
                         .unwrap_or(0),
 

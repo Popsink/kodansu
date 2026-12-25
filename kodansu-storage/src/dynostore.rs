@@ -60,6 +60,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use caches::{ClientCaches, PrefixCaches, PrefixLocks, TopicCaches};
 use config::{StoreIdentity, Tuning};
+pub(crate) use expiry::RetentionScope;
+use expiry::{ExpiryPlan, RetentionThresholds, TopicRetentions};
 use futures::StreamExt;
 use futures::stream::{BoxStream, TryStreamExt};
 use kodansu_sans_io::add_partitions_to_txn_request::AddPartitionsToTxnTopic;
@@ -113,6 +115,7 @@ mod codec;
 mod commits;
 mod compaction;
 mod config;
+mod expiry;
 mod fetch;
 mod groups;
 mod index;
@@ -156,15 +159,6 @@ use crate::{
 };
 
 const APPLICATION_JSON: &str = "application/json";
-
-/// One cached segment's expiry-decision inputs (#61/#176): `(seq, age_ms,
-/// [(topic, partition, end_offset)])`, snapshotted under the `prefix_index`
-/// lock so the truncation floors can be evaluated outside it.
-/// One segment's inputs to the retention decision: its sequence, its age, and
-/// where each of its sub-streams ends — identified (#442) as well as named,
-/// because two incarnations of one topic can hold slices in the same segment and
-/// only one of them is the topic that name resolves to today.
-type SegmentExpirySnapshot = (u64, i64, Vec<(Substream, String, i32, i64)>);
 
 /// This process's view of the cluster's retired-prefix markers (#532): prefix ->
 /// (the etag it was last read at, the marker), so a refresh GETs only what
@@ -792,6 +786,9 @@ pub struct CoalesceTuning {
     pub prefix_compact_region_bytes: Option<usize>,
     /// Per-partition `seen` key-set cap for the per-key compaction pass (#175).
     pub prefix_compact_seen_keys: Option<usize>,
+    /// Whose `retention.ms` expires a shared segment (DEV-1128). See
+    /// [`RetentionScope`].
+    pub retention_scope: Option<RetentionScope>,
     /// Prefixes one maintainer compacts at once (DEV-662). See
     /// [`DynoStore::PREFIX_MAINTENANCE_CONCURRENCY`].
     pub prefix_maintenance_concurrency: Option<usize>,
