@@ -503,6 +503,57 @@ impl DynoStore {
         Ok(())
     }
 
+    /// The holes known in `prefix` (DEV-1129) — see [`PrefixCaches`].
+    pub(super) fn compact_holes_of(&self, prefix: &str) -> Result<PrefixHoles> {
+        Ok(self
+            .prefixes
+            .holes()?
+            .get(prefix)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Replace the holes known in `prefix` with `holes`, a sweep of its index.
+    pub(super) fn memo_compact_holes(&self, prefix: &str, holes: PrefixHoles) -> Result<()> {
+        let mut memo = self.prefixes.holes()?;
+
+        if holes.is_empty() {
+            _ = memo.remove(prefix);
+        } else {
+            _ = memo.insert(prefix.to_owned(), holes);
+        }
+
+        Ok(())
+    }
+
+    /// Drop the holes below the first offset `prefix` still serves: retention
+    /// has taken what was under them, so no run can meet them.
+    pub(super) fn prune_compact_holes(&self, prefix: &str) -> Result<()> {
+        let mut holes = self.compact_holes_of(prefix)?;
+        if holes.is_empty() {
+            return Ok(());
+        }
+
+        {
+            let index = self.prefixes.index()?;
+            let Some(entry) = index.get(prefix) else {
+                return Ok(());
+            };
+
+            holes.retain(|(substream, partition), holes| {
+                let first = entry
+                    .substream_entries(substream, *partition)
+                    .map(|(_, _, e)| e.base_offset)
+                    .min();
+
+                holes.retain(|&(from, _)| first.is_some_and(|first| first < from));
+                !holes.is_empty()
+            });
+        }
+
+        self.memo_compact_holes(prefix, holes)
+    }
+
     /// The effective `retention.ms` of a topic's stored config: the configured
     /// value, `i64::MAX` for `-1` (retain forever — the threshold then floors to
     /// the log start, so nothing expires), or Kafka's 7-day default when the

@@ -47,9 +47,10 @@ use uuid::Uuid;
 use object_store::path::Path;
 
 use super::{
-    CachedWatermark, DynoStore, GroupOffsets, HeldLease, OffsetHint, OptiCon, PrefixIndex,
-    ProducerDetail, ProducerId, RetentionThresholds, RetiredPrefixCache, SegmentReadTrace,
-    ServedEnd, Topic, TopicIndex, TopicMetadata, TopicRouting, Watermark, commits::GroupCommits,
+    CachedWatermark, DynoStore, GroupOffsets, HeldLease, OffsetHint, OptiCon, PrefixHoles,
+    PrefixIndex, ProducerDetail, ProducerId, RetentionThresholds, RetiredPrefixCache,
+    SegmentReadTrace, ServedEnd, Topic, TopicIndex, TopicMetadata, TopicRouting, Watermark,
+    commits::GroupCommits,
 };
 use crate::{Error, METER, Result, Topition};
 
@@ -874,6 +875,13 @@ pub(super) struct PrefixCaches {
     /// the next run. Bounded and pruned exactly as [`Self::quarantined`] is.
     seams: LockedMap<String, BTreeSet<u64>>,
 
+    /// Offsets known to be in no live segment (DEV-1129), which run selection
+    /// steps past instead of refusing a run to find them again. Ranges and not
+    /// sequences, so they still bound a run once a merge has moved the offsets
+    /// beside them to a fresh sequence. At most one per footer entry the index
+    /// holds, and replaced whole by each sweep of the index.
+    holes: LockedMap<String, PrefixHoles>,
+
     /// Per-prefix compaction leases this process holds (#66) — the maintenance
     /// side of the single-writer fence. The produce lease is gone with #177; this
     /// is the only remaining lease.
@@ -936,6 +944,11 @@ impl PrefixCaches {
     /// The seam memo, under its lock.
     pub(super) fn seams(&self) -> Result<MutexGuard<'_, BTreeMap<String, BTreeSet<u64>>>> {
         self.seams.guard()
+    }
+
+    /// The known holes, under their lock.
+    pub(super) fn holes(&self) -> Result<MutexGuard<'_, BTreeMap<String, PrefixHoles>>> {
+        self.holes.guard()
     }
 
     /// The retired-prefix marker cache, under its lock.
@@ -1106,6 +1119,7 @@ impl PrefixCaches {
             ),
             ("quarantined_segments", self.quarantined.len()),
             ("compact_seams", self.seams.len()),
+            ("compact_holes", self.holes.len()),
             ("era_epochs", self.era_epochs.len()),
             (
                 "served_end_reconciled",

@@ -111,6 +111,46 @@ impl TilingBreak {
         }
     }
 
+    /// Whether the break is offsets no live segment holds, lost or not.
+    fn is_unserved(self) -> bool {
+        matches!(
+            self,
+            Self::BelowLogStart | Self::CompactedTopic | Self::Missing
+        )
+    }
+
+    /// Report `holes` of one sub-stream, all of this class, in one line: a
+    /// restart meets every hole of a damaged prefix again, by the thousand.
+    fn log_holes(self, prefix: &str, topic: &str, partition: i32, holes: &[(i64, i64)]) {
+        let reason = self.reason();
+        let count = holes.len();
+        let offsets: i64 = holes.iter().map(|(from, to)| to - from).sum();
+        let first = holes.first();
+        let last = holes.last();
+
+        macro_rules! learned {
+            ($level:ident) => {
+                $level!(
+                    prefix,
+                    topic,
+                    partition,
+                    count,
+                    offsets,
+                    ?first,
+                    ?last,
+                    reason,
+                    "offsets no live segment holds: compaction will not merge across them"
+                )
+            };
+        }
+
+        match self.level() {
+            tracing::Level::ERROR => learned!(error),
+            tracing::Level::WARN => learned!(warn),
+            _ => learned!(debug),
+        }
+    }
+
     fn log(self, prefix: &str, topic: &str, partition: i32, seq: u64, gap: (i64, i64)) {
         let (expected, region_base) = gap;
         let reason = self.reason();
@@ -268,22 +308,37 @@ impl RunUnion {
     }
 }
 
-/// Each `(seq, expected, region_base)` where `in_run` stops tiling `[base, ..)`.
+/// Where a run's regions stop tiling: the region of `seq` starts at
+/// `region_base`, not at the `expected` end of the region of `below`.
+struct RegionBreak {
+    below: u64,
+    seq: u64,
+    expected: i64,
+    region_base: i64,
+}
+
+/// Each [`RegionBreak`] where `in_run` stops tiling `[base, ..)`.
 ///
 /// Re-anchored past each break, so a second break in the same sub-stream is
 /// found in the same pass.
-fn tiling_breaks(in_run: &[(u64, i64, Vec<deflated::Batch>)]) -> Vec<(u64, i64, i64)> {
+fn tiling_breaks(in_run: &[(u64, i64, Vec<deflated::Batch>)]) -> Vec<RegionBreak> {
     let mut breaks = Vec::new();
-    let Some(&(_, mut expected, _)) = in_run.first() else {
+    let Some(&(mut below, mut expected, _)) = in_run.first() else {
         return breaks;
     };
 
     for (seq, region_base, region) in in_run {
         if *region_base != expected {
-            breaks.push((*seq, expected, *region_base));
+            breaks.push(RegionBreak {
+                below,
+                seq: *seq,
+                expected,
+                region_base: *region_base,
+            });
             expected = *region_base;
         }
 
+        below = *seq;
         expected += region
             .iter()
             .map(|batch| batch.last_offset_delta as i64 + 1)
@@ -416,16 +471,22 @@ struct RunBounds<'a> {
     /// The segments only a longer retention keeps (DEV-1128). A run holds
     /// nothing but these, or none.
     outlived: &'a BTreeSet<u64>,
-    armed: bool,
+    holes: &'a PrefixHoles,
+    strict: bool,
 }
 
 /// Every offset `[from, to)` interval `entry`'s live segments hold for `key`,
 /// sorted and coalesced.
 fn served_spans(entry: &PrefixIndex, key: &SubstreamKey) -> Vec<(i64, i64)> {
-    let mut spans: Vec<(i64, i64)> = entry
+    let spans = entry
         .substream_entries(&key.0, key.1)
         .map(|(_, _, e)| (e.base_offset, e.base_offset + e.record_count))
         .collect();
+    coalesced(spans)
+}
+
+/// `spans` sorted, with every interval that overlaps or abuts another joined.
+fn coalesced(mut spans: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     spans.sort_unstable();
 
     let mut coalesced: Vec<(i64, i64)> = Vec::with_capacity(spans.len());
@@ -448,6 +509,9 @@ fn covers(spans: &[(i64, i64)], range: &Range<i64>) -> bool {
 impl RunBounds<'_> {
     /// The positions in `segs` of the run seeded by `segs[0]`, as
     /// [`DynoStore::select_compaction_run`] describes it.
+    ///
+    /// `served` holds, per sub-stream, the offsets live segments serve joined
+    /// with the known holes: a gap it covers needs no refusal to explain it.
     fn walk(
         &self,
         entry: &PrefixIndex,
@@ -504,7 +568,7 @@ impl RunBounds<'_> {
             let fits = size < self.target && (run.is_empty() || bytes + size <= self.target);
 
             if joined.is_connected() {
-                if !fits || (self.armed && !coverage.extend(entries)) {
+                if !fits || (self.strict && !coverage.extend(entries)) {
                     break;
                 }
 
@@ -516,14 +580,15 @@ impl RunBounds<'_> {
                 continue;
             }
 
-            if self.armed || union.overlaps(&spans) {
+            if union.overlaps(&spans) {
                 break;
             }
 
             let hole = joined.gaps().into_iter().any(|(key, gaps)| {
-                let held = served
-                    .entry(key.clone())
-                    .or_insert_with(|| served_spans(entry, &key));
+                let held = served.entry(key.clone()).or_insert_with(|| {
+                    let known = self.holes.get(&key).into_iter().flatten().copied();
+                    coalesced(served_spans(entry, &key).into_iter().chain(known).collect())
+                });
                 gaps.iter().any(|gap| !covers(held, gap))
             });
 
@@ -587,9 +652,29 @@ struct RunBreak {
     substream: Substream,
     topic: String,
     partition: i32,
+    below: u64,
     seq: u64,
     gap: (i64, i64),
     class: TilingBreak,
+}
+
+impl RunBreak {
+    /// Whether one of the known `holes` lies in the gap. No run can then be
+    /// built across it: a run's offsets are unbroken, and nothing serves these.
+    fn spans_hole(&self, holes: &PrefixHoles) -> bool {
+        let (from, to) = self.gap;
+
+        holes
+            .get(&(self.substream.clone(), self.partition))
+            .is_some_and(|holes| holes.iter().any(|&(start, end)| start < to && from < end))
+    }
+}
+
+/// The holes of one sub-stream that a sweep met for the first time.
+struct FreshHoles {
+    key: SubstreamKey,
+    topic: String,
+    holes: Vec<(i64, i64)>,
 }
 
 impl DynoStore {
@@ -665,28 +750,7 @@ impl DynoStore {
         let quarantined = self.quarantined_segments_of(prefix)?;
         let seams = self.compact_seams_of(prefix)?;
 
-        // Offset coverage is checked only once this prefix is known to have a
-        // hole in its tiling — a quarantined segment (#398) or a learned seam
-        // (#399) — see [`RunCoverage`]. A prefix with neither is kept off a
-        // merged segment's offsets by the run's own union and by
-        // `straddle_free_len` (#594).
-        //
-        // The coverage guard is what makes the seam memo *sufficient* rather
-        // than merely helpful. A seam is a sequence, but the tiling breaks in
-        // **offset** order, and the two disagree as soon as compaction runs: a
-        // merged segment holds low offsets at a fresh high sequence, so a run
-        // can meet the same hole from the other side in an arrangement no
-        // per-sequence boundary describes. `RunCoverage` reasons in offsets —
-        // a sub-stream's folded span must hold exactly as many records as it
-        // spans — so once armed, selection cannot build a straddling run in any
-        // sequence order, and the seam's own check below is just the cheap
-        // fast path for the boundary already learned.
-        //
-        // The cost of arming it on a seamed prefix: coverage folds *raw* footer
-        // entries, so a batch-aligned overlap the fenced merge could heal reads
-        // as over-full and bounds the run instead. On a damaged prefix that
-        // trade is taken deliberately — a smaller run beats a wedged one.
-        let armed = !quarantined.is_empty() || !seams.is_empty();
+        let holes = self.compact_holes_of(prefix)?;
 
         // Only above the trigger, and never touch the hot (newest) tail.
         if segs.len() <= self.tuning.prefix_compact_min_segments {
@@ -703,8 +767,13 @@ impl DynoStore {
         // target size — see [`Self::select_compaction_run`] for what bounds a
         // run, what it may step over, and #114's guard against a drain that
         // looks finished while small segments pile up.
-        let (run, max_last_modified) =
-            self.select_compaction_run(prefix, &segs[..eligible_end], &quarantined, &seams, armed)?;
+        let (run, max_last_modified) = self.select_compaction_run(
+            prefix,
+            &segs[..eligible_end],
+            &quarantined,
+            &seams,
+            &holes,
+        )?;
         if run.len() < 2 {
             return Ok(CompactRun::Drained);
         }
@@ -775,7 +844,6 @@ impl DynoStore {
 
         let mut substreams: Vec<SubstreamWrite> = Vec::new();
         let mut merged_epoch = i64::MIN;
-        let mut seams: BTreeSet<u64> = BTreeSet::new();
         let mut found: Vec<RunBreak> = Vec::new();
 
         for (substream, topic, partition) in substream_keys {
@@ -809,15 +877,17 @@ impl DynoStore {
             // it still wedged: selection always picks the *oldest* eligible run
             // and a hole never closes, so the same straddling run was rebuilt,
             // fetched and refused every tick, forever — no compaction at all on
-            // the damaged prefixes, including above the hole. Each break is a
-            // **seam**: selection treats it as a run boundary from now on, so
-            // the segments on either side merge as their own runs. Every seam is
-            // collected before returning, not just the first, so the prefix
-            // converges in one pass rather than one seam per pass.
+            // the damaged prefixes, including above the hole. `learn_refusal`
+            // records what stops selection rebuilding this run, from every
+            // break rather than the first, so the prefix converges in one pass.
             let breaks = tiling_breaks(&in_run);
-            for &(seq, expected, region_base) in &breaks {
-                _ = seams.insert(seq);
-
+            for &RegionBreak {
+                below,
+                seq,
+                expected,
+                region_base,
+            } in &breaks
+            {
                 let class = self
                     .classify_tiling_break(
                         prefix,
@@ -831,6 +901,7 @@ impl DynoStore {
                     substream: substream.clone(),
                     topic: topic.clone(),
                     partition,
+                    below,
                     seq,
                     gap: (expected, region_base),
                     class,
@@ -858,43 +929,8 @@ impl DynoStore {
             });
         }
 
-        if found
-            .iter()
-            .any(|found| found.class == TilingBreak::Missing)
-            && self
-                .served_after_relisting(prefix, &run, &mut found)
-                .await?
-        {
-            SEGMENT_COMPACT_REFUSED.add(1, &[KeyValue::new("reason", "stale_index")]);
-            warn!(
-                prefix,
-                "offsets this replica's index had no segment for are served after relisting \
-                 the prefix: selecting again rather than refusing"
-            );
-            return Ok(CompactRun::Retry);
-        }
-
-        for found in &found {
-            found
-                .class
-                .log(prefix, &found.topic, found.partition, found.seq, found.gap);
-        }
-
-        if let Some(worst) = found.iter().map(|found| found.class).max() {
-            SEGMENT_COMPACT_REFUSED.add(1, &[KeyValue::new("reason", worst.reason())]);
-
-            // `Retry` when something was learned: the drain loop re-selects at
-            // once with the seams honoured, so both sides of each break merge in
-            // *this* maintenance pass instead of one side per tick. `Drained`
-            // when nothing was — the cap swallowed them, or a peer of this
-            // store already knew them — because re-selecting would rebuild the
-            // same run and refuse it again: the same spin guard
-            // `quarantine_segment`'s `false` provides.
-            return if self.memo_compact_seams(prefix, &seams)? {
-                Ok(CompactRun::Retry)
-            } else {
-                Ok(CompactRun::Drained)
-            };
+        if !found.is_empty() {
+            return self.learn_refusal(prefix, &run, found).await;
         }
 
         // Write the merged segment (create-only, no produce-lease fencing), index
@@ -1063,20 +1099,188 @@ impl DynoStore {
         }))
     }
 
-    /// Whether a [`TilingBreak::Missing`] among `breaks` was this replica's
-    /// index rather than the bucket: relist the whole prefix and classify each
-    /// missing break again, `true` when one of them is now served.
+    /// Report the breaks that refused `run`, and record what keeps selection
+    /// from building it again: `Retry` when something was learned, so the drain
+    /// selects again at once and both sides of each break merge in this pass,
+    /// `Drained` when nothing was, because selecting again would refuse again.
     ///
-    /// A missing break is classified from the index alone, and the index can
+    /// A gap nothing serves is a **hole**, learned as an offset range by
+    /// [`Self::learn_holes`]. Any other break, where segments overlap, is a
+    /// **seam** (#399): the sequence whose region broke the tiling joins no run
+    /// again, though it may start one. A break at a known seam means the seam
+    /// started the run and a lower region joined it afterwards, so that region's
+    /// segment is the one recorded.
+    async fn learn_refusal(
+        &self,
+        prefix: &str,
+        run: &[u64],
+        mut found: Vec<RunBreak>,
+    ) -> Result<CompactRun> {
+        let unserved = found.iter().any(|found| found.class.is_unserved());
+
+        if unserved && self.served_after_relisting(prefix, run, &mut found).await? {
+            SEGMENT_COMPACT_REFUSED.add(1, &[KeyValue::new("reason", "stale_index")]);
+            warn!(
+                prefix,
+                "offsets this replica's index had no segment for are served after relisting \
+                 the prefix: selecting again rather than refusing"
+            );
+            return Ok(CompactRun::Retry);
+        }
+
+        for found in &found {
+            found
+                .class
+                .log(prefix, &found.topic, found.partition, found.seq, found.gap);
+        }
+
+        if let Some(worst) = found.iter().map(|found| found.class).max() {
+            SEGMENT_COMPACT_REFUSED.add(1, &[KeyValue::new("reason", worst.reason())]);
+        }
+
+        let mut learned = unserved && self.learn_holes(prefix, &found).await?;
+
+        let holes = self.compact_holes_of(prefix)?;
+        let seams = |of: fn(&RunBreak) -> u64| -> BTreeSet<u64> {
+            found
+                .iter()
+                .filter(|found| !found.spans_hole(&holes))
+                .map(of)
+                .collect()
+        };
+
+        learned |= self.memo_compact_seams(prefix, &seams(|found| found.seq))?;
+        if !learned {
+            learned = self.memo_compact_seams(prefix, &seams(|found| found.below))?;
+        }
+
+        Ok(if learned {
+            CompactRun::Retry
+        } else {
+            CompactRun::Drained
+        })
+    }
+
+    /// Record every hole in `prefix`'s index (DEV-1129), answering whether any
+    /// was new.
+    ///
+    /// The whole prefix and not only the refused run's: the memo is lost on
+    /// restart, a refusal costs the fetch of a run and a listing, and a damaged
+    /// production prefix holds thousands of holes. The index is the one
+    /// [`Self::served_after_relisting`] just reconciled, so a hole here is one in
+    /// the bucket.
+    ///
+    /// Being learned here means no refusal will ever report it, so each new hole
+    /// is reported now (#594), one line per sub-stream and class. The ones in
+    /// `refused` have had their own line.
+    async fn learn_holes(&self, prefix: &str, refused: &[RunBreak]) -> Result<bool> {
+        let (holes, fresh) = self.sweep_holes(prefix)?;
+        let learned = !fresh.is_empty();
+        self.memo_compact_holes(prefix, holes)?;
+
+        let thresholds = self
+            .prefix_retention_thresholds(prefix)
+            .await
+            .inspect_err(|err| warn!(?err, prefix))
+            .unwrap_or_default();
+
+        for FreshHoles { key, topic, holes } in fresh {
+            let (substream, partition) = &key;
+            let topition = Topition::new(topic.as_str(), *partition);
+
+            let log_start = self
+                .tiling_log_start(prefix, substream, &topition, thresholds.as_ref())
+                .await
+                .inspect_err(|err| warn!(?err, prefix))
+                .unwrap_or(i64::MIN);
+            let compacted = self
+                .topic_is_compacted(topition.topic())
+                .await
+                .inspect_err(|err| warn!(?err, prefix))
+                .unwrap_or_default();
+
+            let mut classes: BTreeMap<TilingBreak, Vec<(i64, i64)>> = BTreeMap::new();
+            for (from, to) in holes {
+                let reported = refused.iter().any(|found| {
+                    (&found.substream, found.partition) == (substream, *partition)
+                        && found.gap.0 < to
+                        && from < found.gap.1
+                });
+
+                if !reported {
+                    classes
+                        .entry(TilingBreak::of(from, to, &[], log_start, compacted))
+                        .or_default()
+                        .push((from, to));
+                }
+            }
+
+            for (class, holes) in classes {
+                class.log_holes(prefix, &topic, *partition, &holes);
+            }
+        }
+
+        Ok(learned)
+    }
+
+    /// Every hole between the offsets `prefix`'s live segments serve, and those
+    /// of them the memo does not hold yet. No object requests.
+    fn sweep_holes(&self, prefix: &str) -> Result<(PrefixHoles, Vec<FreshHoles>)> {
+        let known = self.compact_holes_of(prefix)?;
+        let mut swept = PrefixHoles::new();
+        let mut fresh = Vec::new();
+
+        let index = self.prefixes.index()?;
+        let Some(entry) = index.get(prefix) else {
+            return Ok((swept, fresh));
+        };
+
+        for key in entry.by_substream.keys() {
+            let holes: Vec<(i64, i64)> = served_spans(entry, key)
+                .windows(2)
+                .map(|pair| (pair[0].1, pair[1].0))
+                .collect();
+            if holes.is_empty() {
+                continue;
+            }
+
+            let held = known.get(key).map(Vec::as_slice).unwrap_or_default();
+            let unknown: Vec<(i64, i64)> = holes
+                .iter()
+                .copied()
+                .filter(|&(from, to)| !covers(held, &(from..to)))
+                .collect();
+
+            if !unknown.is_empty()
+                && let Some((_, _, e)) = entry.substream_entries(&key.0, key.1).next()
+            {
+                fresh.push(FreshHoles {
+                    key: key.clone(),
+                    topic: e.topic.to_string(),
+                    holes: unknown,
+                });
+            }
+
+            _ = swept.insert(key.clone(), holes);
+        }
+
+        Ok((swept, fresh))
+    }
+
+    /// Whether a gap among `breaks` that nothing serves was this replica's
+    /// index rather than the bucket: relist the whole prefix and classify each
+    /// such break again, `true` when one of them is now served.
+    ///
+    /// Those breaks are classified from the index alone, and the index can
     /// lack segments the bucket holds. On the GCS bucket (DEV-692) a maintainer
     /// that had run for an hour refused ~20 runs as `missing`, on every hot
-    /// prefix, and each refusal left a seam that turned step-over selection off
-    /// for that prefix. Every one of those ranges read back whole from a
+    /// prefix. Every one of those ranges read back whole from a
     /// consumer, and a restarted maintainer, whose first listing is the whole
     /// prefix, met none in the hour after. A real hole survives the relisting
     /// and is refused, logged and learned as before (#461, #399); a stale index
-    /// gets one listing and a fresh selection, and no seam. Breaks of other
-    /// classes do not depend on what the index lacks, and are left as they were.
+    /// gets one listing and a fresh selection, and learns nothing. Breaks of
+    /// other classes do not depend on what the index lacks, and are left as
+    /// they were.
     async fn served_after_relisting(
         &self,
         prefix: &str,
@@ -1088,21 +1292,18 @@ impl DynoStore {
 
         let mut served = false;
 
-        for missing in breaks
-            .iter_mut()
-            .filter(|found| found.class == TilingBreak::Missing)
-        {
-            missing.class = self
+        for unserved in breaks.iter_mut().filter(|found| found.class.is_unserved()) {
+            unserved.class = self
                 .classify_tiling_break(
                     prefix,
-                    &missing.substream,
-                    &Topition::new(missing.topic.as_str(), missing.partition),
+                    &unserved.substream,
+                    &Topition::new(unserved.topic.as_str(), unserved.partition),
                     run,
-                    missing.gap,
+                    unserved.gap,
                 )
                 .await;
 
-            served |= missing.class != TilingBreak::Missing;
+            served |= !unserved.class.is_unserved();
         }
 
         Ok(served)
@@ -1136,9 +1337,10 @@ impl DynoStore {
     ///
     /// So a segment whose offsets neither overlap the run's nor extend them is
     /// stepped over and left where it is, and the run continues past it, as
-    /// long as live segments hold every offset between the two. A hole nothing
-    /// serves is met as before: the segment past it joins and ends the run, so
-    /// the merge refuses it at the tiling check and learns the seam (#461). A
+    /// long as every offset between the two is held by a live segment or lies
+    /// in a known hole (DEV-1129). A hole not known yet is met: the segment past
+    /// it joins and ends the run, so the merge refuses it at the tiling check,
+    /// reports it and learns the prefix's holes (#461). A
     /// stepped-over segment the run later grows up to is joined after all. The
     /// run stays offset-contiguous: it joins a segment only if every
     /// sub-stream it holds stays one unbroken interval, and never one that
@@ -1147,24 +1349,32 @@ impl DynoStore {
     /// merged segment straddles, and the merged segment, created above every
     /// stepped-over one, shadows none of their offsets. At most
     /// [`Self::COMPACT_RUN_SKIPS`] are stepped over per run, bounding the walk
-    /// from each start. On a prefix with a hole in its tiling (`armed`),
-    /// nothing is stepped over: [`RunCoverage`] alone decides, as before.
+    /// from each start, however many holes the prefix has.
+    ///
+    /// On a prefix with a quarantined segment or a seam, [`RunCoverage`] also
+    /// refuses a segment whose raw offsets overlap the run's. A seam is a
+    /// sequence, and once a merge has moved low offsets to a fresh high one, the
+    /// same overlap can be met in an order no recorded sequence bounds. That
+    /// gives up overlaps the fenced merge could heal: a smaller run beats a
+    /// wedged one. A hole needs no such guard, as an unbroken run cannot span
+    /// one in any order.
     pub(super) fn select_compaction_run(
         &self,
         prefix: &str,
         segs: &[(u64, i64, i64, usize)],
         quarantined: &BTreeSet<u64>,
         seams: &BTreeSet<u64>,
-        armed: bool,
+        holes: &PrefixHoles,
     ) -> Result<(Vec<u64>, i64)> {
         let outlived = self.outlived_segments(prefix)?;
         let bounds = RunBounds {
             target: self.tuning.prefix_compact_target_bytes,
-            skips: if armed { 0 } else { Self::COMPACT_RUN_SKIPS },
+            skips: Self::COMPACT_RUN_SKIPS,
             quarantined,
             seams,
             outlived: &outlived,
-            armed,
+            holes,
+            strict: !quarantined.is_empty() || !seams.is_empty(),
         };
         let mut served = BTreeMap::new();
         let mut start = 0usize;
@@ -1332,8 +1542,13 @@ impl DynoStore {
             .map(|fenced| (fenced.served_from, fenced.end()))
             .collect();
 
+        let thresholds = self
+            .prefix_retention_thresholds(prefix)
+            .await
+            .inspect_err(|err| warn!(?err, prefix))
+            .unwrap_or_default();
         let log_start = self
-            .tiling_log_start(prefix, substream, topition)
+            .tiling_log_start(prefix, substream, topition, thresholds.as_ref())
             .await
             .inspect_err(|err| warn!(?err, prefix))
             .unwrap_or(i64::MIN);
@@ -1345,6 +1560,25 @@ impl DynoStore {
             .unwrap_or_default();
 
         TilingBreak::of(expected, region_base, &outside, log_start, compacted)
+    }
+
+    /// The thresholds retention applies to `prefix`, or `None` when it never
+    /// deletes from it.
+    async fn prefix_retention_thresholds(
+        &self,
+        prefix: &str,
+    ) -> Result<Option<RetentionThresholds>> {
+        let now_ms = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|since| since.as_millis() as i64)
+            .unwrap_or_default();
+        let owned = BTreeSet::from([prefix.to_owned()]);
+
+        Ok(self
+            .segment_retention_thresholds(now_ms, Some(&owned))
+            .await?
+            .get(prefix)
+            .map(|thresholds| self.applied_thresholds(thresholds)))
     }
 
     /// Where `topition`'s log will start once retention has run (#594): its
@@ -1360,20 +1594,11 @@ impl DynoStore {
         prefix: &str,
         substream: &Substream,
         topition: &Topition,
+        thresholds: Option<&RetentionThresholds>,
     ) -> Result<i64> {
         let floor = self.truncate_floor(topition).await?;
 
-        let now_ms = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|since| since.as_millis() as i64)
-            .unwrap_or_default();
-        let owned = BTreeSet::from([prefix.to_owned()]);
-        let Some(thresholds) = self
-            .segment_retention_thresholds(now_ms, Some(&owned))
-            .await?
-            .get(prefix)
-            .map(|thresholds| self.applied_thresholds(thresholds))
-        else {
+        let Some(thresholds) = thresholds else {
             return Ok(floor);
         };
 
@@ -1964,6 +2189,9 @@ impl DynoStore {
                 .inspect_err(|err| error!(?err, prefix));
             _ = self
                 .prune_compact_seams(prefix, &live)
+                .inspect_err(|err| error!(?err, prefix));
+            _ = self
+                .prune_compact_holes(prefix)
                 .inspect_err(|err| error!(?err, prefix));
         }
 
