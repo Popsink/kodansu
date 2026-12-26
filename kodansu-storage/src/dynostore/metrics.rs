@@ -110,8 +110,10 @@ pub(super) static SEGMENT_PUT_DURATION: LazyLock<Histogram<u64>> = LazyLock::new
 /// shifting offsets and declined. Since #399 that costs
 /// one refusal per newly met seam per process, not a permanent stall: the break
 /// is memoized ([`PrefixCaches`]) and later runs are selected around
-/// it, so the segments on either side still merge. A *sustained* rate here
-/// therefore means seams are being newly discovered.
+/// it, so the segments on either side still merge. Offsets nothing serves cost
+/// one refusal for all those the prefix has (DEV-1129), each reported in the
+/// log. A *sustained* rate here therefore means breaks are being newly
+/// discovered.
 ///
 /// `reason` is the run's worst break, from `TilingBreak` in `compaction.rs`
 /// (#594). `outside_run`, `below_log_start`, `compacted_topic` and `straddle`

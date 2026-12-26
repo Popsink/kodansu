@@ -674,6 +674,10 @@ pub(crate) enum Substream {
 /// A sub-stream inside a merge run.
 type SubstreamKey = (Substream, i32);
 
+/// The `[from, to)` offsets no live segment of a prefix holds, per sub-stream,
+/// ascending (DEV-1129).
+type PrefixHoles = BTreeMap<SubstreamKey, Vec<(i64, i64)>>;
+
 /// One sub-stream's offset coverage within a candidate run: the lowest base
 /// offset seen, the highest end, and the records held between them. The spans
 /// are one unbroken interval exactly when the records equal the offsets spanned.

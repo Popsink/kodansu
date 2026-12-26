@@ -1410,11 +1410,19 @@ fmt:
 # uncited `//`, the header's tag-buffer note now cites #312 and the snappy-java
 # link moved into a doc comment. Far more code went than comment, so the ratio
 # rises and the ceiling follows it.
+#
 #   DEV-1128  +942 lines, retention per topic  2820 -> 2824  2.7582 -> 2.7363
 #
 # `dynostore/expiry.rs` plans what a prefix may expire from each topic's own
 # retention, and its tests are most of the lines. Far more code than comment
 # came in, so the ceiling comes down.
+#
+#   DEV-1129  +500 lines, a hole bounds compaction where it is  2824 -> 2818  2.7363 -> 2.7202
+#
+# `kodansu-storage/src/dynostore/compaction.rs` (DEV-1129). What arms the
+# coverage guard is said once, in `select_compaction_run`'s doc comment, not
+# also in a body. The hole memo and its tests bring code and no `//` but one,
+# so the ratio falls and the ceiling follows it.
 #
 # The number lives here and nowhere else, unlike `coverage-ci`'s floor, which
 # `pr.yml` passes in: a second copy of a threshold this tight would mean `just
@@ -1425,7 +1433,7 @@ fmt:
 # tracked, so neither can be counted.
 
 # Non-doc comment density per file and repo-wide, failing over ceiling%.
-comments ceiling="2.7363" top="12":
+comments ceiling="2.7202" top="12":
     #!/usr/bin/env bash
     set -euo pipefail
     # One awk over the whole list, deliberately not `| xargs awk`: xargs would

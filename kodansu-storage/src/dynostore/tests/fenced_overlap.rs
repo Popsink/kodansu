@@ -33,7 +33,10 @@
 //! `audit_partition` is the reference implementation of the clip these tests
 //! now pin on the engine.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use crate::{LogStorage as _, MetadataStorage as _};
 
@@ -615,7 +618,8 @@ async fn put_segment_multi(
 /// is shuffled against offset order — the #461-era shapes, which no healthy
 /// write path produces — then drained to a fixed point as the maintenance
 /// tick does, with the index entries a stale peer would still hold re-inserted
-/// between ticks. Every offset readable before must be readable after.
+/// between ticks. Every offset readable before must be readable after, and no
+/// segment left may claim an offset none held before (DEV-1129).
 async fn probe_seed(seed: u64) -> Result<()> {
     let mut rng = Lcg(seed.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(1));
 
@@ -700,6 +704,13 @@ async fn probe_seed(seed: u64) -> Result<()> {
             .unwrap_or_default()
     };
 
+    let mut held: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    for e in stale.iter().flat_map(|(_, footer, _)| &footer.entries) {
+        held.entry(e.topic.to_string())
+            .or_default()
+            .extend(e.base_offset..e.base_offset + e.record_count);
+    }
+
     // Drain as production does, over several maintenance ticks — and between
     // ticks, restore any retired segment's index entry: the add-only index of a
     // peer replica that never observed the deletes, now holding the lease.
@@ -717,6 +728,17 @@ async fn probe_seed(seed: u64) -> Result<()> {
             if !live.contains(seq) {
                 store.index_insert(PREFIX, *seq, footer.clone(), *last_modified)?;
             }
+        }
+    }
+
+    for (seq, cached) in &store.prefixes.index()?.get(PREFIX).unwrap().segments {
+        for e in &cached.footer.entries {
+            assert!(
+                (e.base_offset..e.base_offset + e.record_count)
+                    .all(|offset| held[e.topic.as_ref()].contains(&offset)),
+                "seed {seed} topic {}: segment {seq} spans a hole",
+                e.topic,
+            );
         }
     }
 
