@@ -87,31 +87,13 @@ impl DynoStore {
     pub(super) async fn claim_maintenance_prefixes(&self, now_ms: i64) -> Result<BTreeSet<String>> {
         let mut universe: BTreeSet<String> = self.prefixes.index()?.keys().cloned().collect();
         for metadata in self.topics_index().await?.iter() {
-            let compact = metadata
-                .topic
-                .configs
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .any(|config| {
-                    config.name == "cleanup.policy"
-                        && config
-                            .value
-                            .as_deref()
-                            .is_some_and(|value| value.contains("compact"))
-                });
             // Compacted topics reach segments only when segment-routed (#175);
             // until then they hold no prefix to maintain. Routed, their
             // dedicated prefix joins the universe so the per-key pass runs
             // under the same claim as every other prefix's maintenance. Since
             // the routing flag was hardwired every compacted topic is routed, so
             // there is no unrouted case left to skip.
-            for partition in 0..metadata.topic.num_partitions {
-                _ = universe.insert(self.routed_prefix(
-                    &Topition::new(metadata.topic.name.clone(), partition),
-                    compact,
-                ));
-            }
+            _ = universe.insert(self.maintained_prefix(metadata));
         }
 
         // And the prefixes whose last topic has been deleted (#532): their

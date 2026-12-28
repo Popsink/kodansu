@@ -1456,6 +1456,20 @@ struct TxnCommitOffset {
 struct TopicMetadata {
     id: Uuid,
     topic: CreatableTopic,
+
+    /// The prefix this topic was pinned to at creation, copied from its
+    /// [`TopicRouting`] so that maintenance can follow the pin (DEV-1130).
+    ///
+    /// Maintenance already holds every topic's metadata in the topic index, so
+    /// this costs it no request, where the pin itself is an object per topic.
+    /// Absent for a topic created before the field existed. Its prefix is then
+    /// derived ([`DynoStore::maintained_prefix`]), as it always was.
+    ///
+    /// A broker that predates the field drops it when it alters the topic's
+    /// configs. Nothing is deleted early for that: the topic's own prefix loses
+    /// its threshold, and its retention counts for its connector's prefix again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routing_prefix: Option<String>,
 }
 
 /// The coalescing prefix shape this cluster is sealed at, held once at
@@ -1470,13 +1484,14 @@ struct TopicMetadata {
 /// routing prefix is pinned per topic, so produce and fetch keep using the
 /// prefix a topic's segments are actually under whatever the configuration says
 /// — no records are lost or misrouted by a shape change. Maintenance does not
-/// read that pin: retention grouping and the compaction universe **re-derive**
-/// the prefix from the topic name, because resolving through the pin would cost
-/// a GET per topic per tick on a cold pod, the read amplification #407 objects
-/// to. Move the shape under a populated cluster and those sweeps go looking
-/// under prefixes that hold nothing: segments stop expiring, stop compacting,
-/// and the live count per prefix grows without bound — with **nothing logged**,
-/// because the empty prefixes really are clean. Sealing the shape makes derived
+/// read that pin, because that would cost a GET per topic on a cold pod, the
+/// read amplification #407 objects to. It uses the copy in the topic's metadata
+/// (DEV-1130), and for a topic created before that copy existed it **re-derives**
+/// the prefix from the topic name. Move the shape under a populated cluster and
+/// those sweeps go looking under prefixes that hold nothing: segments stop
+/// expiring, stop compacting, and the live count per prefix grows without bound
+/// — with **nothing logged**, because the empty prefixes really are clean.
+/// Sealing the shape makes derived
 /// == pinned true by construction, so the free derivation stays correct.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 struct PrefixShape {
@@ -1491,6 +1506,9 @@ struct PrefixShape {
 /// Written create-only alongside the topic, and immutable for its lifetime — which
 /// is what lets every reader cache it permanently, with no TTL and no staleness
 /// argument, exactly as `topic-ids/{uuid}.json` already is.
+///
+/// A topic created compacted (#175), or with an explicit infinite `retention.ms`
+/// (DEV-1130), gets a prefix of its own; any other gets its connector's.
 ///
 /// It replaces a derivation from `cleanup.policy`, and that is a correctness fix
 /// as much as a cost one. The prefix selects the create-CAS namespace a batch's

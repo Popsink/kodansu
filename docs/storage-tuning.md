@@ -485,8 +485,11 @@ threshold and flushes as roughly its own segment (#90), keeping the 1-PUT parity
 the old bypass gave. Compacted topics (`cleanup.policy` containing `compact`)
 are no exception: they write into segments too, but are routed to a prefix equal
 to **their own topic name** rather than to the shared connector prefix, so per-key
-compaction only ever touches that one topic's keys (#175). Each topic's routing
-is pinned create-only on first use and then served from memory (#236). The
+compaction only ever touches that one topic's keys (#175). So is a topic created
+with an infinite `retention.ms` (negative, or `Long.MAX_VALUE`), so that it does
+not hold its connector's data back (DEV-1130). Each topic's routing
+is pinned at creation and then served from memory (#236): changing
+`cleanup.policy` or `retention.ms` later does not move it. The
 `compacted_segments` and `compacted_carryover` flags that once gated all of this
 are gone (#222) — a storage URL still carrying them starts and logs one warning.
 
@@ -555,9 +558,10 @@ produce.
 Failing to start is the point. Since #236 each topic's routing prefix is pinned
 at creation, so produce and fetch keep using the prefix a topic's segments are
 actually under whatever the URL says — no records are lost or misrouted by a
-shape change. Retention and compaction do **not** read that pin; they re-derive
-the prefix from the topic name, because resolving each topic's pin would cost a
-GET per topic per tick on a cold pod. Change the depth on a live cluster without
+shape change. Retention and compaction do **not** read that pin, because
+resolving each topic's would cost a GET per topic on a cold pod. They use the
+copy in the topic's metadata (DEV-1130), and re-derive the prefix from the topic
+name for a topic created before that copy existed. Change the depth on a live cluster without
 the seal and the two halves disagree: the sweeps visit prefixes that hold
 nothing, so old segments stop expiring and stop compacting, live segments per
 prefix grow without bound, and **nothing is logged** — the empty prefixes they
@@ -890,6 +894,15 @@ topic's `retention.ms`:
   own can no longer be read. They are carved, so they hold nothing else back.
 - Compact-only topics stay exempt.
 - A pass carves at most 256 segments per prefix, and the next one continues.
+
+This is for topics that already share a prefix. A topic **created** with an
+infinite `retention.ms` gets a prefix of its own instead (DEV-1130), under every
+`retention_scope`. That does not apply to:
+
+- a topic created before DEV-1130, or one whose retention was raised to infinite
+  later: moving it would leave its records behind, so it stays where it is;
+- a topic that is only retained forever because the broker's default says so:
+  its siblings are too, so there is no mix to avoid.
 
 The default, `dry-run`, deletes nothing new. For each prefix whose topics disagree
 on their retention it reports, once per maintenance pass:

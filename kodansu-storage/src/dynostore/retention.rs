@@ -775,8 +775,6 @@ impl DynoStore {
         for metadata in self.topics_index().await?.iter() {
             let configs = metadata.topic.configs.as_deref().unwrap_or_default();
 
-            // Parse the policy once: `compact` decides both routing (#175) and
-            // whether time-based expiry applies at all.
             let policy = configs
                 .iter()
                 .find(|config| config.name == "cleanup.policy")
@@ -809,12 +807,8 @@ impl DynoStore {
                 // Reachable: a compacted topic's routed prefix is its own name
                 // (#175), so a deleted topic that retired onto that name — a
                 // same-named predecessor, or any topic whose connector prefix
-                // is that name — leaves a marker sitting on it. One insert per
-                // topic, not per partition: every partition of a compacted
-                // topic routes to that one dedicated prefix.
-                _ = exempt_prefixes.insert(
-                    self.routed_prefix(&Topition::new(metadata.topic.name.clone(), 0), true),
-                );
+                // is that name — leaves a marker sitting on it.
+                _ = exempt_prefixes.insert(self.maintained_prefix(metadata));
                 exempt_topics += 1;
 
                 // Its slices can still sit in a shared prefix, from before the
@@ -832,20 +826,13 @@ impl DynoStore {
             let retention_ms = Self::effective_retention_ms(&metadata.topic);
             _ = topics.insert(metadata.topic.name.clone(), (metadata.id, retention_ms));
 
-            for partition in 0..metadata.topic.num_partitions {
-                let prefix = self.routed_prefix(
-                    &Topition::new(metadata.topic.name.clone(), partition),
-                    compact,
-                );
-
-                _ = retention_by_prefix
-                    .entry(prefix)
-                    .and_modify(|(longest, shortest)| {
-                        *longest = (*longest).max(retention_ms);
-                        *shortest = (*shortest).min(retention_ms);
-                    })
-                    .or_insert((retention_ms, retention_ms));
-            }
+            _ = retention_by_prefix
+                .entry(self.maintained_prefix(metadata))
+                .and_modify(|(longest, shortest)| {
+                    *longest = (*longest).max(retention_ms);
+                    *shortest = (*shortest).min(retention_ms);
+                })
+                .or_insert((retention_ms, retention_ms));
         }
 
         RETENTION_EXEMPT_TOPICS.record(exempt_topics, &[]);

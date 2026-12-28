@@ -1974,12 +1974,8 @@ async fn retention_forever_keeps_segments() -> Result<(), Error> {
     let bucket = InMemory::new();
     let store = DynoStore::new(CLUSTER, NODE, bucket.clone());
     let topic = "org.env.conn.tab_a";
-    create_topic_with_configs(
-        &store,
-        topic,
-        &[("cleanup.policy", "delete"), ("retention.ms", "-1")],
-    )
-    .await?;
+    create_topic_with_configs(&store, topic, &[("cleanup.policy", "delete")]).await?;
+    super::set_config(&store, topic, "retention.ms", "-1").await?;
     let a = Topition::new(topic, 0);
 
     // An ancient segment that a positive retention would delete.

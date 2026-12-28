@@ -15,7 +15,11 @@
 use object_store::{ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
 
 use bytes::Bytes;
-use kodansu_sans_io::record::{Record, deflated, inflated};
+use kodansu_sans_io::{
+    OpType,
+    incremental_alter_configs_request::AlterableConfig,
+    record::{Record, deflated, inflated},
+};
 
 use crate::{Error, Result, Topition};
 
@@ -66,6 +70,7 @@ mod prefix_shape;
 mod quarantine_segment;
 mod reachable_panics;
 mod retention_order;
+mod retention_routing;
 mod retention_scope;
 mod retired_prefix;
 mod scaling;
@@ -147,6 +152,28 @@ pub(crate) async fn legacy_group_exists(bucket: &InMemory, cluster: &str, group_
 
 /// Loads `.env`, then logs this test at `debug` for this crate, on top of
 /// `RUST_LOG`, into `../logs/<package>/<thread>.log`: one file per test.
+/// Set `name` on an existing topic, as an `IncrementalAlterConfigs` does, and
+/// have this store's topic index see it at once.
+pub(crate) async fn set_config(
+    store: &DynoStore,
+    topic: &str,
+    name: &str,
+    value: &str,
+) -> Result<()> {
+    store
+        .topic_meta(topic)?
+        .with_mut(&store.object_store, |metadata| {
+            metadata.alter_configs(&[AlterableConfig::default()
+                .name(name.into())
+                .config_operation(OpType::Set.into())
+                .value(Some(value.into()))])
+        })
+        .await?;
+    store.invalidate_topic_index();
+
+    Ok(())
+}
+
 pub(crate) fn init_tracing() -> Result<tracing::subscriber::DefaultGuard, Error> {
     _ = dotenv::dotenv();
     let directive = format!("{}=debug", env!("CARGO_CRATE_NAME")).parse()?;

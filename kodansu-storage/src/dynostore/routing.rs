@@ -107,8 +107,8 @@ impl DynoStore {
     /// carry no grouping to coalesce on, at the PUT bill #56 set out to kill.
     ///
     /// The shape is fixed for the life of a cluster ([`Self::sealed_prefix_shape`]),
-    /// which is what lets the maintenance paths keep deriving it rather than
-    /// resolving each topic's pin (#236) at a GET apiece.
+    /// which is what lets the maintenance paths derive it for a topic whose
+    /// metadata does not record its pin ([`Self::maintained_prefix`]).
     ///
     /// A `prefix_map` override (custom topic-glob → prefix) is still not
     /// implemented; depth plus separator is deliberately the whole of #464.
@@ -152,6 +152,60 @@ impl DynoStore {
         }
     }
 
+    /// The prefix a topic being created is pinned to (#236): its own full name
+    /// if it is compacted (#175) or retained forever (DEV-1130), its
+    /// connector's otherwise.
+    ///
+    /// A retain-forever topic is kept apart because segments are shared: beside
+    /// 7-day data, it either holds that data back or has to be carved out of it
+    /// (DEV-1128).
+    ///
+    /// `asked_forever` is whether the *client* asked for an infinite retention,
+    /// read before the broker's defaults are applied to `topic`. With a
+    /// retain-forever default every topic of a connector is kept forever, so
+    /// there is no mix to avoid, and one prefix per topic would undo the
+    /// coalescing.
+    pub(super) fn creation_prefix(&self, topic: &CreatableTopic, asked_forever: bool) -> String {
+        self.routed_prefix(
+            &Topition::new(topic.name.as_str(), 0),
+            asked_forever || Self::topic_configs_are_compacted(topic),
+        )
+    }
+
+    /// The prefix maintenance works a topic's records under, at no request: the
+    /// one recorded when the topic was created (DEV-1130), whatever its configs
+    /// have become since.
+    ///
+    /// A topic without a record predates it, and could only have been given a
+    /// dedicated prefix for being compacted, so its retention is not consulted.
+    pub(super) fn maintained_prefix(&self, metadata: &TopicMetadata) -> String {
+        metadata.routing_prefix.clone().unwrap_or_else(|| {
+            self.routed_prefix(
+                &Topition::new(metadata.topic.name.as_str(), 0),
+                Self::topic_configs_are_compacted(&metadata.topic),
+            )
+        })
+    }
+
+    /// The prefix to pin for a topic that has no pin: the one its metadata
+    /// records, or the pre-#236 derivation when it records none.
+    ///
+    /// The record matters for a topic whose pin is not written *yet*. The
+    /// metadata object goes first, so a peer can resolve the topic in between,
+    /// or for good if the creator died there, and must reach the same prefix.
+    async fn unpinned_prefix(&self, topition: &Topition) -> Result<String> {
+        let topic = topition.topic();
+
+        match self
+            .topic_metadata(&TopicId::Name(topic.to_owned()))
+            .await?
+            .and_then(|metadata| metadata.routing_prefix)
+        {
+            Some(recorded) => Ok(recorded),
+            None => Ok(self.routed_prefix(topition, self.topic_is_compacted(topic).await?)),
+        }
+    }
+
     /// The prefix `topition`'s records are segment-routed under: the **pinned**
     /// value (#236), read once per process and then served from memory forever.
     pub(super) async fn routed_prefix_of(&self, topition: &Topition) -> Result<String> {
@@ -170,7 +224,8 @@ impl DynoStore {
     ///    property that makes this whole path free; see [`TopicRouting`].
     /// 2. Read the pin. A topic created before pinning existed has none, so the
     ///    fallback **reproduces exactly today's derivation** —
-    ///    [`Self::prefix_of`] plus the [`Self::topic_is_compacted`] verdict — and
+    ///    [`Self::prefix_of`] plus the [`Self::topic_is_compacted`] verdict, unless
+    ///    the topic's metadata records a prefix ([`Self::unpinned_prefix`]) — and
     ///    pins that answer, create-only. Reproducing it is not a nicety: a
     ///    different answer would route the topic's new records to a prefix its
     ///    existing segments are not under, which is not a cost regression but data
@@ -209,7 +264,7 @@ impl DynoStore {
             // are already in segments under its name.
             None => {
                 let derived = TopicRouting {
-                    prefix: self.routed_prefix(topition, self.topic_is_compacted(topic).await?),
+                    prefix: self.unpinned_prefix(topition).await?,
                     substream_id: None,
                 };
 
