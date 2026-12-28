@@ -21,7 +21,7 @@
 //! so the one class that means a lost record, `missing`, is the only `ERROR`.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, SystemTime},
 };
 
@@ -328,8 +328,8 @@ async fn selection_stops_a_run_before_a_segment_outside_it() -> Result<()> {
 }
 
 /// A hole nothing serves is still met, refused and learned (#461): selection
-/// only steers around a gap other segments fill, so `missing` keeps its
-/// `ERROR` and its seam.
+/// only steers around a gap other segments fill, or one it already knows, so
+/// `missing` keeps its `ERROR`. What it learns is the offsets (DEV-1129).
 #[tokio::test]
 async fn selection_still_meets_a_hole_nothing_serves() -> Result<()> {
     let _guard = init_tracing()?;
@@ -345,7 +345,11 @@ async fn selection_still_meets_a_hole_nothing_serves() -> Result<()> {
         store.compact_prefix_segments(PREFIX).await?,
         CompactRun::Retry,
     ));
-    assert_eq!(BTreeSet::from([1]), store.compact_seams_of(PREFIX)?);
+    assert!(store.compact_seams_of(PREFIX)?.is_empty());
+    assert_eq!(
+        BTreeMap::from([((Substream::Name(TOPIC.into()), 0), vec![GAP])]),
+        store.compact_holes_of(PREFIX)?,
+    );
 
     Ok(())
 }
@@ -373,7 +377,13 @@ fn selected(store: &DynoStore) -> Result<Vec<u64>> {
     let eligible = &segs[..segs.len() - 1];
     let none = BTreeSet::new();
     Ok(store
-        .select_compaction_run(PREFIX, eligible, &none, &none, false)?
+        .select_compaction_run(
+            PREFIX,
+            eligible,
+            &none,
+            &none,
+            &store.compact_holes_of(PREFIX)?,
+        )?
         .0)
 }
 
@@ -573,6 +583,190 @@ async fn a_per_key_rewrite_keeps_the_tiling_whole() -> Result<()> {
         vec![(0, 2), (2, 4), (4, 8)],
         offsets(&served(&store, TOPIC)?)
     );
+
+    Ok(())
+}
+
+/// Partitions, and segments per partition, of [`put_interleaved`].
+const PARTITIONS: i32 = 16;
+const ROUNDS: usize = 20;
+
+/// One small segment per partition per round, the rounds in shuffled offset
+/// order: the production shape, where merges have moved offsets to fresh
+/// sequences and almost no segment extends the ones before it. `holed`
+/// partitions lose the offsets `[50, 60)`.
+async fn put_interleaved(store: &DynoStore, bucket: &InMemory, holed: &[i32]) -> Result<()> {
+    let mut seq = 0;
+
+    for round in (0..ROUNDS).map(|round| round * 7 % ROUNDS) {
+        for partition in 0..PARTITIONS {
+            if round != 5 || !holed.contains(&partition) {
+                put_regions(store, bucket, seq, &[(partition, round as i64 * 10, 10)]).await?;
+                seq += 1;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The live segments of [`PREFIX`], as `[from, to)` per partition.
+fn live(store: &DynoStore) -> Result<Vec<Vec<(i32, i64, i64)>>> {
+    let index = store.prefixes.index()?;
+    Ok(index
+        .get(PREFIX)
+        .map(|entry| {
+            entry
+                .segments
+                .values()
+                .map(|cached| {
+                    cached
+                        .footer
+                        .entries
+                        .iter()
+                        .map(|e| (e.partition, e.base_offset, e.base_offset + e.record_count))
+                        .collect()
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Drain [`put_interleaved`] with `holed` partitions; the segments left.
+async fn drained(holed: &[i32]) -> Result<Vec<Vec<(i32, i64, i64)>>> {
+    let bucket = InMemory::new();
+    let store = new_store(&bucket);
+    create_topic(&store, &[]).await?;
+    put_interleaved(&store, &bucket, holed).await?;
+    _ = store.drain_compact_prefix(PREFIX).await;
+
+    let left = live(&store)?;
+
+    // A restart has forgotten the holes, and finds nothing more to merge.
+    let restarted = new_store(&bucket);
+    _ = restarted.drain_compact_prefix(PREFIX).await;
+    assert_eq!(left.len(), live(&restarted)?.len());
+
+    Ok(left)
+}
+
+/// One permanent hole does not turn step-over off for the prefix (DEV-1129):
+/// it costs the segments its own partition is split into, not one per segment
+/// of every other partition, and nothing merged spans it.
+#[tokio::test]
+async fn a_hole_bounds_runs_only_where_it_is() -> Result<()> {
+    let _guard = init_tracing()?;
+
+    let whole = drained(&[]).await?.len();
+    let holed = drained(&[3]).await?;
+
+    assert!(
+        holed.len() <= whole + 2,
+        "{} segments with a hole, {whole} without",
+        holed.len()
+    );
+    assert!(
+        holed
+            .iter()
+            .flatten()
+            .all(|&(partition, from, to)| partition != 3 || to <= 50 || from >= 60)
+    );
+
+    Ok(())
+}
+
+/// Every hole of the prefix is learned from the first refusal (DEV-1129), so a
+/// restart on a prefix with thousands does not fetch and refuse a run for each.
+#[tokio::test]
+async fn one_refusal_learns_every_hole_of_the_prefix() -> Result<()> {
+    let _guard = init_tracing()?;
+
+    let bucket = InMemory::new();
+    let store = new_store(&bucket);
+    create_topic(&store, &[]).await?;
+    put_interleaved(&store, &bucket, &[1, 3, 8]).await?;
+
+    assert!(matches!(
+        store.compact_prefix_segments(PREFIX).await?,
+        CompactRun::Retry,
+    ));
+    assert_eq!(
+        [1, 3, 8]
+            .map(|partition| ((Substream::Name(TOPIC.into()), partition), vec![(50, 60)]))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>(),
+        store.compact_holes_of(PREFIX)?,
+    );
+
+    loop {
+        match store.compact_prefix_segments(PREFIX).await? {
+            CompactRun::Merged(_) => {}
+            CompactRun::Drained => break,
+            CompactRun::Retry => panic!("a known hole was refused again"),
+        }
+    }
+
+    Ok(())
+}
+
+/// A hole that opens after the others were learned is still met and refused
+/// (#594), not stepped over as if it were known.
+#[tokio::test]
+async fn a_new_hole_is_refused_beside_a_known_one() -> Result<()> {
+    let _guard = init_tracing()?;
+
+    let bucket = InMemory::new();
+    let store = new_store(&bucket);
+    create_topic(&store, &[]).await?;
+
+    put_gap(&store, &bucket).await?;
+    put_segment(&store, &bucket, 2, 150, batch(50)?).await?;
+    assert!(matches!(
+        store.compact_prefix_segments(PREFIX).await?,
+        CompactRun::Retry,
+    ));
+
+    put_segment(&store, &bucket, 3, 300, batch(50)?).await?;
+    put_segment(&store, &bucket, 4, 350, batch(50)?).await?;
+    store.refresh_prefix_index_forced(PREFIX).await?;
+
+    assert_eq!(vec![0, 3], selected(&store)?);
+    assert!(matches!(
+        store.compact_prefix_segments(PREFIX).await?,
+        CompactRun::Retry,
+    ));
+    assert_eq!(
+        vec![vec![GAP, (200, 300)]],
+        store
+            .compact_holes_of(PREFIX)?
+            .into_values()
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(vec![1, 2], selected(&store)?);
+
+    Ok(())
+}
+
+/// A hole is forgotten once nothing is served below it: retention took the
+/// segments it separated from the rest.
+#[tokio::test]
+async fn a_hole_is_pruned_with_what_was_below_it() -> Result<()> {
+    let _guard = init_tracing()?;
+
+    let bucket = InMemory::new();
+    let store = new_store(&bucket);
+    create_topic(&store, &[]).await?;
+
+    put_gap(&store, &bucket).await?;
+    put_segment(&store, &bucket, 2, 150, batch(50)?).await?;
+    _ = store.compact_prefix_segments(PREFIX).await?;
+
+    store.prune_compact_holes(PREFIX)?;
+    assert_eq!(1, store.compact_holes_of(PREFIX)?.len());
+
+    store.index_prune(PREFIX, &[0])?;
+    store.prune_compact_holes(PREFIX)?;
+    assert!(store.compact_holes_of(PREFIX)?.is_empty());
 
     Ok(())
 }

@@ -69,7 +69,7 @@ const PARTITIONS: i32 = 3;
 /// same list twice. It is the same reasoning `topic_churn` gives for reading the
 /// group's own inventory: this file sits outside the crate and cannot, which
 /// makes it the independent copy.
-const CACHES: [&str; 20] = [
+const CACHES: [&str; 21] = [
     "topic_metas",
     "topic_ids",
     "routing_prefixes",
@@ -84,6 +84,7 @@ const CACHES: [&str; 20] = [
     "retired_prefixes",
     "quarantined_segments",
     "compact_seams",
+    "compact_holes",
     "era_epochs",
     "served_end_reconciled",
     "segment_reads",
