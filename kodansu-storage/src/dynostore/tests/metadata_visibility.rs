@@ -751,6 +751,7 @@ async fn legacy_meta_json_is_backfilled_into_per_topic_objects() -> Result<(), E
                     .replication_factor(1)
                     .assignments(Some([].into()))
                     .configs(Some([].into())),
+                routing_prefix: None,
             },
         )]),
     };
@@ -861,6 +862,7 @@ async fn migration_is_one_shot() -> Result<(), Error> {
                     .replication_factor(1)
                     .assignments(Some([].into()))
                     .configs(Some([].into())),
+                routing_prefix: None,
             },
         )
     }

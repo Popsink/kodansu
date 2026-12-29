@@ -332,11 +332,13 @@ data the two rules agree.
   must read that object (it can be cached indefinitely, but must be dropped when
   the topic is deleted: the name can come back with a different id).
 
-  Do **not** recompute the prefix from `cleanup.policy`: a compacted topic is
-  routed under its own name and everything else under its connector prefix (by
+  Do **not** recompute the prefix from the topic's config: a topic created
+  compacted, or with an explicit infinite `retention.ms` (DEV-1130), is routed
+  under its own name and everything else under its connector prefix (by
   default the first three dotted components, and the shape is per-cluster — see
-  `prefix-shape.json` below), but that derivation is only correct until an
-  `AlterConfigs` changes the policy — after which the records stay where they
+  `prefix-shape.json` below), but that derivation is wrong for a retain-forever
+  topic created before DEV-1130, and for any topic once an `AlterConfigs` changes
+  its config — after which the records stay where they
   were, and only the pin still says where that is. Topics created before this
   object existed have no pin until a broker resolves their routing once, at which
   point it writes the derivation they were already using.

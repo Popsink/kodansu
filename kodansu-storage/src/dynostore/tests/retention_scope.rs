@@ -41,7 +41,7 @@ use crate::{
     Error, LogStorage as _, MetadataStorage as _, Result, TopicId, Topition,
     dynostore::{
         CoalesceTuning, CompactRun, DynoStore, RetentionScope, RetentionThresholds,
-        tests::init_tracing,
+        tests::{init_tracing, set_config},
     },
 };
 
@@ -112,9 +112,11 @@ async fn create_topic(store: &DynoStore, name: &str, configs: &[(&str, &str)]) -
 }
 
 /// The connector of the issue: a retain-forever schema history, and data topics
-/// on the 7-day default.
+/// on the 7-day default. The history was raised to forever after its creation,
+/// or it would have a prefix of its own (DEV-1130).
 async fn create_connector(store: &DynoStore) -> Result<()> {
-    create_topic(store, SCHEMA, &[("retention.ms", "-1")]).await?;
+    create_topic(store, SCHEMA, &[]).await?;
+    set_config(store, SCHEMA, "retention.ms", "-1").await?;
     create_topic(store, ORDERS, &[]).await?;
     create_topic(store, ITEMS, &[]).await
 }
@@ -555,7 +557,8 @@ async fn every_offset_within_its_own_retention_stays_readable() -> Result<()> {
             prefix_compact_keep_hot: Some(1),
             ..Default::default()
         });
-        create_topic(&store, SCHEMA, &[("retention.ms", "-1")]).await?;
+        create_topic(&store, SCHEMA, &[]).await?;
+        set_config(&store, SCHEMA, "retention.ms", "-1").await?;
         create_topic(&store, ITEMS, &[("retention.ms", &(20 * DAY).to_string())]).await?;
         create_topic(&store, ORDERS, &[]).await?;
 

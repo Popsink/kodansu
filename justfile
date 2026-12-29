@@ -1424,6 +1424,12 @@ fmt:
 # also in a body. The hole memo and its tests bring code and no `//` but one,
 # so the ratio falls and the ceiling follows it.
 #
+#   DEV-1130  +445 lines, a prefix for a retain-forever topic  2818 -> 2818  2.7202 -> 2.7131
+#
+# `kodansu-storage/src/dynostore/routing.rs` (DEV-1130). Maintenance asks one
+# function for a topic's prefix instead of deriving it in four places. The tests
+# bring code and no `//`, so the ratio falls and the ceiling follows it.
+#
 # The number lives here and nowhere else, unlike `coverage-ci`'s floor, which
 # `pr.yml` passes in: a second copy of a threshold this tight would mean `just
 # comments` on a laptop passing while CI fails.
@@ -1433,7 +1439,7 @@ fmt:
 # tracked, so neither can be counted.
 
 # Non-doc comment density per file and repo-wide, failing over ceiling%.
-comments ceiling="2.7202" top="12":
+comments ceiling="2.7131" top="12":
     #!/usr/bin/env bash
     set -euo pipefail
     # One awk over the whole list, deliberately not `| xargs awk`: xargs would

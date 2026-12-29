@@ -1150,6 +1150,8 @@ impl DynoStore {
         let id = Uuid::now_v7();
         debug!(%id);
 
+        let asked_forever = Self::effective_retention_ms(&topic) == i64::MAX;
+
         // The single choke point for the broker-level config defaults (#225).
         // Every creation path lands here — `CreateTopics`, auto-create, and
         // anything added later — so a topic's stored config cannot depend on which
@@ -1162,6 +1164,8 @@ impl DynoStore {
             .topic_defaults
             .apply(topic.configs.get_or_insert_with(Vec::new));
 
+        let prefix = self.creation_prefix(&topic, asked_forever);
+
         // Create-only PUT of the per-topic object. A losing creator (another
         // replica racing the same name) gets `false` here and returns
         // `TopicAlreadyExists` without overwriting the winner's object.
@@ -1172,6 +1176,7 @@ impl DynoStore {
                 TopicMetadata {
                     id,
                     topic: topic.clone(),
+                    routing_prefix: Some(prefix.clone()),
                 },
             )
             .await?;
@@ -1200,7 +1205,7 @@ impl DynoStore {
             .await?;
 
         // Pin the routing prefix from the config this topic is created with
-        // (#236), so it is never derived from `cleanup.policy` again. Reached only
+        // (#236), so it is never derived from its config again. Reached only
         // by the creator that won the metadata CAS above, so an overwriting PUT is
         // uncontended here — and it is deliberately an overwrite rather than a
         // create: it clears any pin left behind by a torn delete of a same-named
@@ -1213,10 +1218,7 @@ impl DynoStore {
         // [`Substream`]. Under v3 it is `None`, byte-identical to every pin
         // written before this existed.
         let pinned = TopicRouting {
-            prefix: self.routed_prefix(
-                &Topition::new(topic.name.as_str(), 0),
-                Self::topic_configs_are_compacted(&topic),
-            ),
+            prefix,
             substream_id: (self.tuning.segment_format_version >= SEGMENT_FORMAT_VERSION_V4)
                 .then_some(id),
         };

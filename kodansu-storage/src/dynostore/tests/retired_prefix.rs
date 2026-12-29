@@ -45,7 +45,10 @@ use object_store::{ObjectStore as _, ObjectStoreExt as _, memory::InMemory, path
 
 use crate::{
     Error, Result, TopicId, Topition,
-    dynostore::{DynoStore, tests::init_tracing},
+    dynostore::{
+        DynoStore,
+        tests::{init_tracing, set_config},
+    },
 };
 
 const CLUSTER: &str = "tansu";
@@ -244,7 +247,8 @@ async fn a_retired_marker_cannot_shorten_a_live_siblings_retention() -> Result<(
     let live = "org.env.conn.kept";
     let retired = "org.env.conn.gone";
 
-    create_topic(&store, live, &[("retention.ms", "-1")]).await?;
+    create_topic(&store, live, &[]).await?;
+    set_config(&store, live, "retention.ms", "-1").await?;
     create_topic(&store, retired, &[("retention.ms", "1")]).await?;
 
     produce_ancient(&store, live).await?;
@@ -330,7 +334,8 @@ async fn a_markers_retention_is_the_longest_retired_onto_it() -> Result<(), Erro
         let prefix = "org.env.conn";
 
         create_topic(&store, "org.env.conn.a", &[("retention.ms", "1")]).await?;
-        create_topic(&store, "org.env.conn.b", &[("retention.ms", "-1")]).await?;
+        create_topic(&store, "org.env.conn.b", &[]).await?;
+        set_config(&store, "org.env.conn.b", "retention.ms", "-1").await?;
 
         produce_ancient(&store, "org.env.conn.a").await?;
         produce_ancient(&store, "org.env.conn.b").await?;

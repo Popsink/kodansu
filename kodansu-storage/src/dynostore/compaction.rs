@@ -1955,29 +1955,11 @@ impl DynoStore {
         // topics (as retention does). Union with any locally-indexed prefixes.
         let mut prefix_set: BTreeSet<String> = self.prefixes.index()?.keys().cloned().collect();
         for metadata in self.topics_index().await?.iter() {
-            let compact = metadata
-                .topic
-                .configs
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .any(|config| {
-                    config.name == "cleanup.policy"
-                        && config
-                            .value
-                            .as_deref()
-                            .is_some_and(|value| value.contains("compact"))
-                });
             // Segment-routed compacted topics (#175) are size-merge candidates
             // too: the per-key pass leaves cleaned small segments and header
             // residues behind, and the byte-identical merge (#66) is what
             // bounds their count.
-            for partition in 0..metadata.topic.num_partitions {
-                _ = prefix_set.insert(self.routed_prefix(
-                    &Topition::new(metadata.topic.name.clone(), partition),
-                    compact,
-                ));
-            }
+            _ = prefix_set.insert(self.maintained_prefix(metadata));
         }
         // Honour this tick's maintenance claim (#126): only compact prefixes this
         // replica owns. `None` = no sharding (every prefix), the single-maintainer
@@ -1994,6 +1976,10 @@ impl DynoStore {
     /// on every tick. Derived from the topic metadata like the other
     /// maintenance universes (a dedicated maintainer's in-memory index is
     /// empty). Empty unless compacted topics are segment-routed.
+    ///
+    /// A topic altered to `compact` after it was pinned to a shared prefix is
+    /// left out (DEV-1130): the pass keeps one value per key of everything in
+    /// the prefix, and its siblings are not compacted.
     pub(super) async fn per_key_compact_prefixes(
         &self,
         owned: Option<&BTreeSet<String>>,
@@ -2007,12 +1993,10 @@ impl DynoStore {
             if !Self::topic_configs_are_compacted(&metadata.topic) {
                 continue;
             }
-            for partition in 0..metadata.topic.num_partitions {
-                _ =
-                    prefixes.insert(self.routed_prefix(
-                        &Topition::new(metadata.topic.name.clone(), partition),
-                        true,
-                    ));
+
+            let prefix = self.maintained_prefix(metadata);
+            if prefix == metadata.topic.name {
+                _ = prefixes.insert(prefix);
             }
         }
         Ok(prefixes
