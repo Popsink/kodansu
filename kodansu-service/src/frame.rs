@@ -31,6 +31,7 @@ use rsasl::config::SASLConfig;
 use tokio::task::spawn_blocking;
 use tracing::{debug, error};
 
+use crate::api::unsupported_api_versions;
 use crate::{API_ERRORS, API_REQUESTS};
 
 /// Matches a [`Request`] whose [API key][`ApiKey`] is this one.
@@ -341,6 +342,10 @@ where
         let req = if sasl_handshake_v0 {
             opaque_token(&req)
         } else {
+            if let Some(answer) = unsupported_api_versions(&req) {
+                debug!("ApiVersions at a version not spoken here");
+                return answer.map_err(Into::into);
+            }
             let decoded = spawn_blocking(|| Frame::request_from_bytes(req)).await??;
             debug!(request = ?decoded);
             decoded

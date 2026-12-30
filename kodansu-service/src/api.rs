@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use bytes::{Buf as _, Bytes};
 use kodansu_sans_io::api_versions_response::ApiVersion;
 use kodansu_sans_io::{ApiKey, ApiVersionsRequest, ApiVersionsResponse, RootMessageMeta};
 use kodansu_sans_io::{Body, ErrorCode, FetchRequest, Frame, Header, ProduceRequest};
@@ -73,6 +74,42 @@ fn advertised_min_version(api_key: i16, valid_start: i16, valid_end: i16) -> i16
         .find(|(key, _)| *key == api_key)
         .map_or(valid_start, |(_, floor)| valid_start.max(*floor))
         .min(valid_end)
+}
+
+/// The answer to an `ApiVersions` request sent at a version this broker does
+/// not speak, or `None` when `packet` is any other request.
+///
+/// `ApiVersions` is what a client negotiates with, so it is the one request sent
+/// before knowing what the broker speaks. Its body may not decode here: read as
+/// v4, the cluster id v5 adds is a tag count, and the connection ended with no
+/// answer. Kafka 4.4 clients then reconnected for ever, neither producing nor
+/// consuming.
+///
+/// As Kafka does (KIP-511), this answers in v0, the encoding every client reads,
+/// with `UNSUPPORTED_VERSION` and the range of `ApiVersions` alone. The client
+/// asks again within it, on the same connection.
+pub(crate) fn unsupported_api_versions(
+    packet: &[u8],
+) -> Option<Result<Bytes, kodansu_sans_io::Error>> {
+    let mut header = packet.get(4..12)?;
+    let (api_key, api_version) = (header.get_i16(), header.get_i16());
+    let correlation_id = header.get_i32();
+    if api_key != ApiVersionsRequest::KEY {
+        return None;
+    }
+    let meta = RootMessageMeta::messages().requests().get(&api_key)?;
+    let spoken = meta.version.valid;
+    if spoken.within(api_version) {
+        return None;
+    }
+
+    let range = ApiVersion::default().api_key(api_key);
+    let range = range.min_version(spoken.start).max_version(spoken.end);
+    let answer = ApiVersionsResponse::default()
+        .error_code(i16::from(ErrorCode::UnsupportedVersion))
+        .api_keys(Some(vec![range]));
+    let header = Header::Response { correlation_id };
+    Some(Frame::response(header, answer.into(), api_key, 0))
 }
 
 /// Answers `ApiVersions` with every routed API key, each at the version range
