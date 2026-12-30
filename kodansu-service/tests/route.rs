@@ -119,6 +119,57 @@ async fn api_versions_lists_each_route_and_itself() -> Result<(), Error> {
     Ok(())
 }
 
+/// An `ApiVersions` request at `version`, laid out as Kafka 4.4.0 sends v5 once
+/// it knows which cluster and node it is talking to (KIP-1242).
+fn hello(version: i16, correlation_id: i32) -> Vec<u8> {
+    let compact = |text: &str| {
+        let length = u8::try_from(text.len() + 1).expect("a short string");
+        [&[length], text.as_bytes()].concat()
+    };
+    let mut payload = ApiVersionsRequest::KEY.to_be_bytes().to_vec();
+    payload.extend(version.to_be_bytes());
+    payload.extend(correlation_id.to_be_bytes());
+    payload.extend([0, 1, b'p', 0]);
+    payload.extend(compact("apache-kafka-java"));
+    payload.extend(compact("4.4.0"));
+    payload.extend(compact("demo"));
+    payload.extend(111_i32.to_be_bytes());
+    payload.push(0);
+    let size = i32::try_from(payload.len()).expect("a short frame");
+    [&size.to_be_bytes()[..], &payload].concat()
+}
+
+/// Kafka 4.4.0 asks in v5, which this broker does not speak: it has to be told
+/// so in v0 with the range to retry in, not disconnected.
+#[tokio::test]
+async fn api_versions_past_the_range_is_told_which_to_use() -> Result<(), Error> {
+    let _guard = init_tracing()?;
+    let broker = BytesFrameLayer::default().into_layer(metadata_router("abc")?);
+    let spoken = RootMessageMeta::messages().requests()[&ApiVersionsRequest::KEY]
+        .version
+        .valid;
+
+    for version in [spoken.end + 1, i16::MAX, -1] {
+        let asked = hello(version, 32123).into();
+        let answered: bytes::Bytes = broker.serve(Context::default(), asked).await?;
+        let frame = Frame::response_from_bytes(answered, ApiVersionsRequest::KEY, 0)?;
+        assert_eq!(32123, frame.correlation_id()?);
+
+        let answer = ApiVersionsResponse::try_from(frame.body)?;
+        let refused = ErrorCode::try_from(answer.error_code)?;
+        assert_eq!(ErrorCode::UnsupportedVersion, refused);
+        let ranges = answer.api_keys.unwrap_or_default().into_iter();
+        let ranges: Vec<_> = ranges
+            .map(|range| (range.api_key, range.min_version, range.max_version))
+            .collect();
+        assert_eq!(
+            vec![(ApiVersionsRequest::KEY, spoken.start, spoken.end)],
+            ranges
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_route_can_map_its_response() -> Result<(), Error> {
     let _guard = init_tracing()?;
